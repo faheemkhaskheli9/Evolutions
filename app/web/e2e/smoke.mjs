@@ -1,7 +1,7 @@
 // End-to-end smoke test: build output served by `vite preview`, driven in Chromium.
 // Usage: npm run build && npm run test:e2e   (set SHOTS=dir to save screenshots)
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
@@ -24,8 +24,11 @@ await new Promise((resolve, reject) => {
   setTimeout(() => reject(new Error("preview did not start")), 20000);
 });
 
-const browser = await chromium.launch({ executablePath, args: ["--no-sandbox"] });
-const page = await browser.newPage({ viewport: { width: 1400, height: 860 } });
+// A profile on disk, as in a normal window. Playwright's default is an in-memory one, where
+// Chromium never frees overwritten IndexedDB data: a run's autosaves then fill the quota.
+const profile = mkdtempSync(join(tmpdir(), "evo-profile-"));
+const browser = await chromium.launchPersistentContext(profile, { executablePath, args: ["--no-sandbox"], viewport: { width: 1400, height: 860 } });
+const page = await browser.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
@@ -282,8 +285,9 @@ try {
   });
   await step("branches and checkpoints survive the reload", async () => {
     const select = page.getByRole("combobox", { name: "Branch", exact: true });
+    // Without a list there is only one branch.
     const names = await select.locator("option").allTextContents();
-    if (names.length !== 4 || !/^Main/.test(names[0])) throw new Error(`branches: ${names}`);
+    if (names.length !== 4 || !/^Main/.test(names[0])) throw new Error(`${names.length || 1} of 4 branches came back: ${names}`);
     const active = await select.inputValue();
     await select.selectOption(await select.locator("option", { hasText: /^Main/ }).getAttribute("value"));
     await page.getByText(/^Switched to "Main"/).waitFor({ timeout: 20000 });
@@ -500,5 +504,6 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
+  rmSync(profile, { recursive: true, force: true });
   server.kill();
 }

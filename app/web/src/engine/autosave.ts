@@ -3,6 +3,7 @@
 // stored under its own key and written only once; the slot refers to them by key.
 
 import type { SavedBranches } from "./branches";
+import { CheckpointStore } from "./checkpoints";
 import type { AutosaveInfo } from "./protocol";
 
 const DB = "evolutions";
@@ -58,6 +59,9 @@ function keyOf(bytes: Uint8Array): string {
   return k;
 }
 
+/** The keys in the latest slot written or read in this session. */
+let storedKeys = new Set<string>();
+
 function put(slot: Slot): Promise<void> {
   const blobs = new Map<string, Uint8Array>();
   const ref = (b: Uint8Array) => {
@@ -73,6 +77,7 @@ function put(slot: Slot): Promise<void> {
       list: slot.branches.list.map((b) => ({ ...b, head: b.head && ref(b.head), checkpoints: b.checkpoints.map((c) => ({ ...c, bytes: ref(c.bytes) })) })),
     },
   };
+  const used = new Set(blobs.keys());
   return run("readwrite", (s) => {
     const have = s.getAllKeys();
     have.onsuccess = () => {
@@ -81,26 +86,67 @@ function put(slot: Slot): Promise<void> {
       for (const [k, b] of blobs) s.put(b, k);
       s.put(stored, KEY);
     };
-    return () => {};
+    return () => {
+      storedKeys = used;
+    };
   });
 }
 
+/** The branches' saves take at most this much, however much room the browser reports: it may have less. */
+export const MAX_SAVED_BYTES = 384 * 1024 * 1024;
+/** …and at most this share of the quota. Browsers may free the space of deleted data late (Chromium's private windows never do), so what is stored must stay well below it. */
+const QUOTA_SHARE = 0.4;
+
+async function savedBudget(): Promise<number> {
+  const quota = await globalThis.navigator?.storage?.estimate?.().then(
+    (e) => e.quota,
+    () => undefined,
+  );
+  return Math.min(MAX_SAVED_BYTES, (quota ?? Infinity) * QUOTA_SHARE);
+}
+
+/** The branches (by id) a checkpoint was left out of, so the choice stays the same and nothing is written again. */
+const leftOut = new WeakMap<Uint8Array, Set<number>>();
+
+/** Leaves out checkpoints, evenly over the branches, until the saves fit in `budget` bytes. Every branch keeps its head. */
+export function fitBranches(b: SavedBranches, budget: number): SavedBranches {
+  const list = b.list.map((x) => ({ ...x, checkpoints: x.checkpoints.filter((c) => !leftOut.get(c.bytes)?.has(x.id)) }));
+  const size = (blobs: Iterable<Uint8Array>) => [...new Set(blobs)].reduce((t, x) => t + x.byteLength, 0);
+  const heads = list.flatMap((x) => (x.head ? [x.head] : []));
+  if (size([...heads, ...list.flatMap((x) => x.checkpoints.map((c) => c.bytes))]) <= budget) return { ...b, list };
+  const each = Math.max(0, budget - size(heads)) / list.length;
+  for (const x of list) {
+    const store = CheckpointStore.of(x.checkpoints);
+    store.budget = each;
+    store.thin(x.year);
+    const kept = store.entries();
+    for (const c of x.checkpoints) if (!kept.includes(c)) leftOut.set(c.bytes, (leftOut.get(c.bytes) ?? new Set()).add(x.id));
+    x.checkpoints = kept;
+  }
+  return { ...b, list };
+}
+
 /**
- * Stores the world and its branches. When that fails (they may not fit the browser's
- * quota), tries again without the checkpoints, then with the world alone.
+ * Stores the world and its branches, with as many checkpoints as there is room for. When
+ * that fails (the browser may have less room than it reports), tries again with only the
+ * checkpoints that are stored already, then without any, then with the world alone.
+ * Resolves to whether the branches were stored.
  */
-export async function writeAutosave(slot: Slot): Promise<void> {
-  const b = slot.branches;
-  if (b) {
-    for (const branches of [b, { ...b, list: b.list.map((x) => ({ ...x, checkpoints: [] })) }]) {
+export async function writeAutosave(slot: Slot): Promise<boolean> {
+  if (slot.branches) {
+    const b = fitBranches(slot.branches, await savedBudget());
+    const only = (keep: (bytes: Uint8Array) => boolean) => ({ ...b, list: b.list.map((x) => ({ ...x, checkpoints: x.checkpoints.filter((c) => keep(c.bytes)) })) });
+    for (const branches of [() => b, () => only((x) => storedKeys.has(keyOf(x))), () => only(() => false)]) {
       try {
-        return await put({ ...slot, branches });
+        await put({ ...slot, branches: branches() });
+        return true;
       } catch {
         // Try with less.
       }
     }
   }
-  return put({ info: slot.info, bytes: slot.bytes });
+  await put({ info: slot.info, bytes: slot.bytes });
+  return false;
 }
 
 /** What the autosave holds, without loading the branches. */
@@ -128,6 +174,7 @@ export async function readAutosave(): Promise<Slot | undefined> {
     return () => req.result;
   });
   if (!stored) return undefined;
+  storedKeys = new Set(blobs.keys());
   const { info, bytes, branches: b } = stored;
   if (!b) return { info, bytes };
   const list = b.list.map((x) => ({

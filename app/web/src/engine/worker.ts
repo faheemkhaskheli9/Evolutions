@@ -3,7 +3,7 @@
 // to the UI (System Design §5 and §7).
 
 import init, { Engine, ReplayRun, check_design, check_template, make_template } from "../wasm/evo_wasm.js";
-import { Autosaver, readAutosave, readAutosaveInfo, writeAutosave } from "./autosave";
+import { Autosaver, readAutosave, readAutosaveInfo, writeAutosave, type Slot } from "./autosave";
 import { listTemplates, removeTemplate, storeTemplate } from "./userTemplates";
 import { CheckpointStore, compress, decompress, type CheckpointReason } from "./checkpoints";
 import { BranchSet, sharedSpecies, type SavedBranches } from "./branches";
@@ -36,7 +36,15 @@ let precip: Float32Array | null = null;
 let densityOn = false;
 let densitySpecies: number | null = null;
 let lastAutosave = 0;
-const autosaver = new Autosaver(writeAutosave, () => {
+/** The user was told that the autosave lacks the other branches. */
+let toldBranchesLost = false;
+const writeSlot = async (slot: Slot) => {
+  const kept = await writeAutosave(slot);
+  if (!kept && !toldBranchesLost && (slot.branches?.list.length ?? 0) > 1)
+    post({ type: "notice", message: "The browser is out of storage: only the branch on screen is autosaved. Use Save to keep the others." });
+  toldBranchesLost = !kept;
+};
+const autosaver = new Autosaver(writeSlot, () => {
   if (!engine) return null;
   const info = JSON.parse(engine.world_info());
   const year = engine.year();

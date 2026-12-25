@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Autosaver, readAutosave, readAutosaveInfo, writeAutosave, type Slot } from "./autosave";
+import { Autosaver, fitBranches, readAutosave, readAutosaveInfo, writeAutosave, type Slot } from "./autosave";
 import { BranchSet } from "./branches";
 import { CheckpointStore } from "./checkpoints";
 import type { AutosaveInfo } from "./protocol";
@@ -100,6 +100,53 @@ describe("autosaved branches", () => {
     back = (await readAutosave())!;
     expect(back.info).toEqual(info(40));
     expect(back.branches).toBeUndefined();
+  });
+
+  it("keeps the branches and the stored checkpoints when new ones do not fit", async () => {
+    const set = twoBranches();
+    expect(await writeAutosave(slot(set, 30))).toBe(true);
+    const real = IDBObjectStore.prototype.put;
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, v: unknown, k?: IDBValidKey) {
+      if (v instanceof Uint8Array) throw new DOMException("full", "QuotaExceededError");
+      return real.call(this, v, k);
+    });
+    set.active.store.add(35, 3, "periodic", data(5, 5, 5));
+    expect(await writeAutosave(slot(set, 40))).toBe(true);
+    const back = (await readAutosave())!;
+    expect(back.info).toEqual(info(40));
+    expect(back.branches!.list.map((b) => [b.name, b.head?.length, b.checkpoints.map((c) => c.year)])).toEqual([["Main", 3, [0, 15]], ["Wolves", undefined, [0]]]);
+  });
+
+  it("leaves out checkpoints, not branches, to stay within the browser's quota", async () => {
+    const set = new BranchSet();
+    for (let y = 0; y < 40; y++) set.active.store.add(y * 10, 0, y === 30 ? "jump" : "periodic", new Uint8Array(10));
+    set.add(400, set.active.store.fork(), new Uint8Array(50));
+    vi.stubGlobal("navigator", { storage: { estimate: () => Promise.resolve({ quota: 500 }) } });
+    try {
+      expect(await writeAutosave(slot(set, 400))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const list = (await readAutosave())!.branches!.list;
+    expect(list).toHaveLength(2);
+    // 40 % of 500 is 200 bytes: 50 for the head and 75 for each branch's checkpoints.
+    for (const b of list) {
+      expect(b.checkpoints).toHaveLength(7);
+      const years = b.checkpoints.map((c) => c.year);
+      expect([years[0], years[6]]).toEqual([0, 390]);
+      expect(years).toContain(300);
+    }
+  });
+
+  it("keeps leaving out the same checkpoints", () => {
+    const set = new BranchSet();
+    for (let y = 0; y < 20; y++) set.active.store.add(y, 0, "periodic", new Uint8Array(10));
+    const years = (budget: number) => fitBranches(set.saved(20), budget).list[0].checkpoints.map((c) => c.year);
+    const first = years(100);
+    expect(first).toHaveLength(10);
+    expect(years(100)).toEqual(first);
+    set.active.store.add(20, 0, "periodic", new Uint8Array(10));
+    expect(years(100).filter((y) => y < 20 && !first.includes(y))).toEqual([]);
   });
 });
 
