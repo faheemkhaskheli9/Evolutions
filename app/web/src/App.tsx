@@ -140,6 +140,7 @@ export default function App() {
           setDetail(null);
           setTrackUids({});
           setAlleles({});
+          setComparing(null);
           setShowNew(false);
           setBusy(false);
           setLayerData(null);
@@ -258,6 +259,8 @@ export default function App() {
           break;
         case "error":
           setBusy(false);
+          // A comparison that failed would otherwise show its loading state for good.
+          setComparing((c) => (c && !c.data ? null : c));
           notify(m.message, true);
           break;
       }
@@ -366,11 +369,14 @@ export default function App() {
   const togglePlay = useCallback(() => client.send({ type: playing ? "pause" : "play" }), [client, playing]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (showNew) return;
+      // A dialog on top of the world keeps its keys to itself.
+      if (showNew || document.querySelector('[aria-modal="true"]')) return;
       if (e.key === "Escape") setTool("inspect");
-      if (tool === "paint" && (e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z" || e.key === "y")) {
+      // Undo inside a text field belongs to the field; a slider or checkbox has no undo of its own.
+      const typing = e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLInputElement && !["range", "checkbox", "radio", "color"].includes(e.target.type));
+      if (tool === "paint" && !typing && (e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z" || e.key === "y" || e.key === "Y")) {
         e.preventDefault();
-        client.send({ type: e.key === "y" || e.shiftKey ? "redoEdit" : "undoEdit" });
+        client.send({ type: e.key === "y" || e.key === "Y" || e.shiftKey ? "redoEdit" : "undoEdit" });
         return;
       }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;

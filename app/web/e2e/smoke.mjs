@@ -444,6 +444,25 @@ try {
     // The world, saved and opened again, still knows the design.
     await page.getByRole("tab", { name: "World" }).click();
   });
+  await step("a chosen mode also holds for a new world", async () => {
+    await page.getByRole("tab", { name: "World" }).click();
+    await page.getByRole("radio", { name: "Population", exact: true }).click();
+    await page.locator(".badge", { hasText: "Population" }).waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: "New world" }).click();
+    await page.getByRole("button", { name: /Earth-like Continent/ }).click();
+    await page.getByRole("button", { name: "Create world" }).click();
+    await page.getByRole("heading", { name: "Create a world" }).waitFor({ state: "detached", timeout: 30000 });
+    await page.locator(".badge", { hasText: "Population" }).waitFor({ timeout: 10000 });
+  });
+  await step("keys pressed in a dialog do not reach the world behind it", async () => {
+    await page.getByRole("tab", { name: "World" }).click();
+    await page.getByRole("button", { name: "Design…" }).click();
+    await page.getByRole("dialog").waitFor();
+    await page.evaluate(() => document.activeElement?.blur?.());
+    await page.keyboard.press("Space");
+    await page.waitForTimeout(500);
+    if (await page.getByRole("button", { name: "Pause", exact: true }).count()) throw new Error("Space started the world behind the dialog");
+  });
   const fatal = errors.filter((e) => !/favicon/.test(e));
   if (fatal.length) throw new Error(`page errors:\n${fatal.join("\n")}`);
   console.log("\nSmoke test passed.");

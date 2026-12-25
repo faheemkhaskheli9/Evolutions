@@ -29,6 +29,17 @@ describe("CheckpointStore", () => {
     expect(store.infos().some((c) => c.year === 30)).toBe(true);
   });
 
+  it("keeps the checkpoint before the latest jump, so it can be rewound", () => {
+    const store = new CheckpointStore(8 * MB);
+    for (let year = 0; year <= 1000; year += 10) store.add(year, 0, "periodic", bytes(MB));
+    store.add(1001, 0, "jump", bytes(MB));
+    for (let year = 1010; year <= 1100; year += 10) {
+      store.add(year, 0, "periodic", bytes(MB));
+      expect(store.infos().some((c) => c.year === 1001)).toBe(true);
+    }
+    expect(store.total).toBeLessThanOrEqual(8 * MB);
+  });
+
   it("keeps the newest even when it alone is over budget", () => {
     const store = new CheckpointStore(MB);
     store.add(0, 0, "start", bytes(MB));

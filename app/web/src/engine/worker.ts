@@ -154,11 +154,15 @@ function park() {
   b.head = engine.save();
 }
 
-/** Makes branch `id` the live world: its head is loaded and its checkpoints shown. */
+/**
+ * Makes branch `id` the live world: its head is loaded and its checkpoints shown. The
+ * branch it replaces is parked only once that worked, so a failure changes nothing.
+ */
 async function activate(id: number, message: string) {
   const b = branches.get(id);
   if (!b?.head) return;
   const next = Engine.load(await decompress(b.head));
+  park();
   branches.activeId = id;
   b.head = null;
   checkpoints = b.store;
@@ -198,8 +202,12 @@ async function branchFrom(from: number | null) {
       post({ type: "notice", message: `Started "${b.name}" in year ${Math.floor(year).toLocaleString()}; "${parent.name}" is kept as it is.` });
     } else {
       const b = branches.add(cp.year, checkpoints.fork(cp.id), cp.bytes);
-      park();
-      await activate(b.id, `Started "${b.name}" from year ${Math.floor(cp.year).toLocaleString()}; "${branches.get(b.parent!)!.name}" is kept as it is.`);
+      try {
+        await activate(b.id, `Started "${b.name}" from year ${Math.floor(cp.year).toLocaleString()}; "${branches.get(b.parent!)!.name}" is kept as it is.`);
+      } catch (e) {
+        branches.remove(b.id);
+        throw e;
+      }
     }
   } catch (e) {
     fail(e);
@@ -213,7 +221,6 @@ async function switchBranch(id: number) {
   rewinding = true;
   playing = false;
   try {
-    park();
     const b = branches.get(id)!;
     await activate(id, `Switched to "${b.name}" (year ${Math.floor(b.year).toLocaleString()}).`);
   } catch (e) {
@@ -229,13 +236,22 @@ async function history(id: number): Promise<{ side: CompareSide; e: Engine; temp
   if (!b || !engine) return null;
   const temp = id !== branches.activeId;
   const e = temp ? Engine.load(await decompress(b.head!)) : engine;
-  return { side: { id, name: b.name, year: e.year(), species: JSON.parse(e.species()), events: JSON.parse(e.events(0)), metrics: {} }, e, temp };
+  try {
+    return { side: { id, name: b.name, year: e.year(), species: JSON.parse(e.species()), events: JSON.parse(e.events(0)), metrics: {} }, e, temp };
+  } catch (err) {
+    if (temp) e.free();
+    throw err;
+  }
 }
 
 async function compare(a: number, b: number) {
-  const ha = await history(a);
-  const hb = await history(b);
+  // Holds the live world still, so it cannot be replaced while the other one loads.
+  rewinding = true;
+  let ha: Awaited<ReturnType<typeof history>> = null;
+  let hb: Awaited<ReturnType<typeof history>> = null;
   try {
+    ha = await history(a);
+    hb = await history(b);
     if (!ha || !hb) return;
     for (const s of sharedSpecies(ha.side, hb.side)) {
       ha.side.metrics[s.id] = JSON.parse(ha.e.metrics(s.id));
@@ -243,6 +259,7 @@ async function compare(a: number, b: number) {
     }
     post({ type: "comparison", a: ha.side, b: hb.side });
   } finally {
+    rewinding = false;
     if (ha?.temp) ha.e.free();
     if (hb?.temp) hb.e.free();
   }
@@ -401,8 +418,17 @@ function restoreMode() {
   }
 }
 
+/** Puts a world that came in Individual mode (new, opened, rewound) into the chosen mode. */
+function applyModeChoice() {
+  if (!engine || (modeChoice !== "Population" && modeChoice !== "Macro") || engine.mode() !== "Individual") return;
+  if (JSON.parse(engine.status()).focus) return;
+  engine.set_mode(modeChoice);
+  capExceeded = false;
+}
+
 /** Picks the fidelity mode for the requested speed (TRD TR-T3). */
 function autoMode() {
+  applyModeChoice();
   if (!engine || modeChoice !== "Auto") return;
   if (speed >= MACRO_SPEED) {
     if (engine.mode() !== "Macro") {
@@ -467,7 +493,7 @@ function loop() {
       }
       achieved = smoothSpeed(achieved, speed, dropped, dt);
       restoreMode();
-      if (engine.population() === 0) {
+      if (engine.is_extinct()) {
         playing = false;
         post({ type: "notice", message: "All life has died out." });
       }
@@ -510,7 +536,7 @@ function conditionMet(e: Engine, until: StopCondition, seen: { events: number })
 }
 
 async function jump(years: number, until?: StopCondition) {
-  if (!engine) return;
+  if (!engine || jumping || rewinding) return;
   jumping = true;
   cancelJump = false;
   const wasPlaying = playing;
@@ -519,6 +545,7 @@ async function jump(years: number, until?: StopCondition) {
   try {
     // Before the mode switch, so a rewind here repeats the jump exactly.
     checkpoint("jump");
+    applyModeChoice();
     if (engine.mode() === "Individual" && years > 2) engine.set_mode("Population");
     // Long jumps take 1,000-year Macro steps while a whole one fits, then finish in
     // Population mode (restoreMode returns to the chosen mode afterwards).
@@ -543,16 +570,16 @@ async function jump(years: number, until?: StopCondition) {
       maybeCheckpoint();
       sendFrame();
       await new Promise((r) => setTimeout(r, 0));
-      if (engine.population() === 0) break;
+      if (engine.is_extinct()) break;
     }
-    if (engine.population() === 0) post({ type: "notice", message: "All life has died out." });
+    if (engine.is_extinct()) post({ type: "notice", message: "All life has died out." });
     else if (until && !armed) post({ type: "notice", message: "That condition already holds, so the run went the full length." });
     else if (until && !reason && !cancelJump) post({ type: "notice", message: `Ran ${years.toLocaleString()} years without the condition being met.` });
   } catch (e) {
     fail(e);
   }
   jumping = false;
-  playing = wasPlaying && !reason;
+  playing = wasPlaying && !reason && engine !== null;
   post({ type: "jumpDone" });
   if (reason && engine) post({ type: "notice", message: `Stopped in year ${Math.floor(engine.year()).toLocaleString()}: ${reason}` });
   try {
@@ -608,13 +635,21 @@ async function replay(script: string) {
   }
 }
 
+/** Requests that would replace or change the world under a running jump, replay, rewind or comparison. */
+const NOT_WHILE_BUSY: ReadonlySet<ToWorker["type"]> = new Set<ToWorker["type"]>(["create", "load", "restore", "replay", "jump", "apply", "focus", "mode", "compare"]);
+
 ctx.onmessage = (ev: MessageEvent<ToWorker>) => {
   const m = ev.data;
+  if ((jumping || rewinding) && NOT_WHILE_BUSY.has(m.type)) {
+    post({ type: "error", message: "Wait until the current operation has finished." });
+    return;
+  }
   try {
     switch (m.type) {
       case "create":
         // Build the new engine before freeing the old one so a failure keeps the current world.
         replaceEngine(new Engine(JSON.stringify(m.config)));
+        applyModeChoice();
         sendCreated();
         break;
       case "load":
@@ -622,13 +657,17 @@ ctx.onmessage = (ev: MessageEvent<ToWorker>) => {
         sendCreated();
         break;
       case "restore":
+        rewinding = true;
         readAutosave()
           .then((slot) => {
             if (!slot) throw new Error("There is no autosaved world.");
             replaceEngine(Engine.load(new Uint8Array(slot.bytes)));
             sendCreated();
           })
-          .catch(fail);
+          .catch(fail)
+          .finally(() => {
+            rewinding = false;
+          });
         break;
       case "play":
         playing = true;
@@ -682,16 +721,16 @@ ctx.onmessage = (ev: MessageEvent<ToWorker>) => {
         sendFrame(true);
         break;
       case "edit":
-        if (!engine || jumping) break;
+        if (!engine || jumping || rewinding) break;
         playing = false;
         engine.edit_world(JSON.stringify(m.stroke));
         sendTerrain();
         break;
       case "undoEdit":
-        if (engine && !jumping && engine.undo_edit()) sendTerrain();
+        if (engine && !jumping && !rewinding && engine.undo_edit()) sendTerrain();
         break;
       case "redoEdit":
-        if (engine && !jumping && engine.redo_edit()) sendTerrain();
+        if (engine && !jumping && !rewinding && engine.redo_edit()) sendTerrain();
         break;
       case "pick":
         if (engine) post({ type: "picked", id: engine.pick(m.x, m.y, m.radius) });
@@ -809,7 +848,6 @@ ctx.onmessage = (ev: MessageEvent<ToWorker>) => {
           .then((list) => post({ type: "templates", list }), fail);
         break;
       case "replay":
-        if (jumping) break;
         if (m.script !== undefined) void replay(m.script).catch(fail);
         else if (engine) void replay(engine.replay_script()).catch(fail);
         break;
