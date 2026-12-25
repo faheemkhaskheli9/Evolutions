@@ -25,13 +25,13 @@ pub enum Brush {
     Land,
     /// Dig an inland basin that fills as a lake (3–50 m deep by strength).
     Lake,
-    /// More rainfall (up to +1,000 mm a year).
+    /// More rainfall (up to +1,000 mm a year per stroke, 12,000 mm in all).
     Wetter,
-    /// Less rainfall (up to −1,000 mm a year).
+    /// Less rainfall (up to −1,000 mm a year per stroke).
     Drier,
-    /// Warmer (up to +10 °C).
+    /// Warmer (up to +10 °C per stroke, to a yearly mean of 50 °C).
     Warmer,
-    /// Colder (up to −10 °C).
+    /// Colder (up to −10 °C per stroke, to a yearly mean of −60 °C).
     Colder,
 }
 
@@ -77,6 +77,17 @@ pub const MAX_RADIUS: f32 = 32.0;
 /// Highest and lowest ground the brushes make, m.
 const MAX_ELEV: f32 = 8000.0;
 const MIN_ELEV: f32 = -8000.0;
+/// Coldest and warmest yearly mean the climate brushes paint, °C.
+const PAINTED_TEMP: (f32, f32) = (-60.0, 50.0);
+/// Driest and wettest year the climate brushes paint, mm (the wettest places on Earth
+/// get about 12,000).
+const PAINTED_PRECIP: (f32, f32) = (0.0, 12_000.0);
+
+/// The climate of a tile with its painted offset, kept within `limits`. A tile whose
+/// own climate is already past a limit is only kept from going further.
+fn painted(own: f32, offset: f32, limits: (f32, f32)) -> f32 {
+    (own + offset).clamp(limits.0.min(own), limits.1.max(own))
+}
 
 impl Stroke {
     pub fn validate(&self, w: usize, h: usize) -> Result<(), String> {
@@ -295,8 +306,8 @@ impl World {
         self.has_ocean = self.water.contains(&Water::Ocean);
         climate::compute_static(self);
         for i in 0..n {
-            self.temp_base[i] += d_temp[i];
-            self.precip[i] = (self.precip[i] + d_precip[i]).max(0.0);
+            self.temp_base[i] = painted(self.temp_base[i], d_temp[i], PAINTED_TEMP);
+            self.precip[i] = painted(self.precip[i], d_precip[i], PAINTED_PRECIP);
         }
         self.river_flow.iter_mut().for_each(|f| *f = 0.0);
         hydrology::compute(self);
@@ -407,5 +418,32 @@ mod tests {
         assert!(bad(&|s| s.points.clear()).contains("points"));
         assert!(bad(&|s| s.points[0] = [f32::NAN, 0.0]).contains("outside"));
         assert!(bad(&|s| s.points[0] = [0.0, 99.0]).contains("outside"));
+    }
+
+    #[test]
+    fn painted_climate_has_limits() {
+        let at = [[20.5, 12.5]];
+        for (brush, temp, precip) in [
+            (Brush::Warmer, Some(50.0), None),
+            (Brush::Colder, Some(-60.0), None),
+            (Brush::Wetter, None, Some(12_000.0)),
+            (Brush::Drier, None, Some(0.0)),
+        ] {
+            let mut w = flat();
+            let i = 12 * w.w + 20;
+            for _ in 0..20 {
+                w.apply_stroke(&stroke(brush, 3.0, &at));
+            }
+            if let Some(t) = temp {
+                assert_eq!(w.temp_base[i], t, "{brush:?}");
+            }
+            if let Some(p) = precip {
+                assert_eq!(w.precip[i], p, "{brush:?}");
+            }
+        }
+        // A tile already past a limit is left as it is, and can be painted back.
+        assert_eq!(painted(-80.0, 0.0, PAINTED_TEMP), -80.0);
+        assert_eq!(painted(-80.0, -10.0, PAINTED_TEMP), -80.0);
+        assert_eq!(painted(-80.0, 10.0, PAINTED_TEMP), -70.0);
     }
 }

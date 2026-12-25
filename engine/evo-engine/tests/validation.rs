@@ -1075,6 +1075,19 @@ fn replay_log_reproduces_the_run() {
     let mut bad = script.clone();
     bad.entries.remove(0);
     assert!(!Replay::run(bad).unwrap().matches());
+
+    // A replay that would step past the end stops before it.
+    let mut bad = script.clone();
+    bad.end_minutes -= 1;
+    let r = Replay::run(bad).unwrap();
+    assert!(r.sim.minutes < s.minutes);
+    assert!(!r.matches());
+
+    // A replay from an older engine says so.
+    assert_eq!(r.older_model(), None);
+    let mut old = script.clone();
+    old.model_version = 3;
+    assert_eq!(Replay::new(old).unwrap().older_model(), Some(3));
 }
 
 /// Saves in the version 1 format, with or without allele uids, load and keep

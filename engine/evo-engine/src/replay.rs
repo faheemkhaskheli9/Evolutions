@@ -86,6 +86,8 @@ pub struct Replay {
     start: u64,
     end: u64,
     expected_hash: String,
+    /// Model version of the engine that made the replay.
+    model_version: u32,
 }
 
 impl Replay {
@@ -111,11 +113,14 @@ impl Replay {
             next: 0,
             end: script.end_minutes,
             expected_hash: script.state_hash,
+            model_version: script.model_version,
         })
     }
 
     /// Runs at most `max_steps` engine steps, applying entries as their times come up.
-    /// Returns true once the replay has reached the end of the original run.
+    /// Returns true once the replay has reached the end of the original run. It never
+    /// runs past the end: if the last step would (an edited log, or another model
+    /// version), the replay stops before it and does not match.
     pub fn advance(&mut self, max_steps: u64) -> Result<bool, String> {
         let mut steps = 0;
         loop {
@@ -132,7 +137,7 @@ impl Replay {
                     self.next += 1;
                     continue;
                 }
-                None if self.sim.minutes >= self.end => return Ok(true),
+                None if self.sim.minutes + self.sim.step_minutes() > self.end => return Ok(true),
                 _ => {}
             }
             if steps == max_steps {
@@ -152,6 +157,12 @@ impl Replay {
     /// Simulated year the replay runs to.
     pub fn end_year(&self) -> f64 {
         self.end as f64 / self.sim.minutes_per_year()
+    }
+
+    /// The model version the replay was made with, when it is older than this engine's
+    /// (the run may then turn out differently).
+    pub fn older_model(&self) -> Option<u32> {
+        (self.model_version < MODEL_VERSION).then_some(self.model_version)
     }
 
     /// Whether the replayed world matches the original run's state hash.

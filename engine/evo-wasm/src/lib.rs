@@ -75,6 +75,11 @@ impl ReplayRun {
         self.replay.end_year()
     }
 
+    /// The older model version the replay was made with, if it was not this one.
+    pub fn older_model(&self) -> Option<u32> {
+        self.replay.older_model()
+    }
+
     /// Whether the replayed world is identical to the original run.
     pub fn matches(&self) -> bool {
         self.replay.matches()
