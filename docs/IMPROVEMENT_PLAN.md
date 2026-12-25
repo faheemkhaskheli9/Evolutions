@@ -217,7 +217,7 @@ Effect on results: same distributions, different draws. So fixed-seed runs diffe
 
 ## Phase 18: Follow-ups to the review (done)
 
-- **Autosave:** branches and checkpoints are stored with the world and come back with **Resume**. Each compressed save has its own IndexedDB key and is written once; the world and its keys change in one transaction, which also deletes saves no longer used. If they do not fit the browser's quota, the checkpoints are left out, then the branches, so the world itself is always saved as before. Older autosaves open as a single branch.
+- **Autosave:** branches and checkpoints are stored with the world and come back with **Resume**. The saves are in Cache Storage, each written once under its own key, because Chromium's private windows never free overwritten IndexedDB data. A small IndexedDB record says which saves belong to the autosave; it is replaced once the new saves are stored, and only then are saves no longer used deleted. A lock keeps two tabs apart. Without Cache Storage everything is in IndexedDB. If they do not fit the browser's quota, the checkpoints are left out, then the branches, so the world itself is always saved as before. Older autosaves open as a single branch.
 - **World editor:** the undo history is limited to 128 MiB as well as 30 strokes (a world at year 100 takes about 7 MB a stroke); a failed undo or redo keeps the history; painted climate stays within −60 to 50 °C and 0 to 12,000 mm.
 - **Replay:** stops exactly at the exported date rather than up to a step past it, and says when a log comes from an older model version.
 - **Model:** `MODEL_VERSION` 7, because the climate limits can change the outcome of a log with extreme strokes. The save layout is unchanged.

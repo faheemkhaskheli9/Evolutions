@@ -1,6 +1,8 @@
-// Autosave of the current world in IndexedDB (PRD FR-P1). One slot: the latest world,
-// with its branches and checkpoints. Their bytes never change once taken, so each is
-// stored under its own key and written only once; the slot refers to them by key.
+// Autosave of the current world in the browser (PRD FR-P1). One slot: the latest world,
+// with its branches and checkpoints. The slot is a small IndexedDB record that refers to
+// the saves by key; the saves themselves are in Cache Storage, because Chromium's private
+// windows never free overwritten IndexedDB data. A save never changes once taken, so each
+// is written only once. Without Cache Storage (or locks), everything is in IndexedDB.
 
 import type { SavedBranches } from "./branches";
 import { CheckpointStore } from "./checkpoints";
@@ -10,6 +12,9 @@ const DB = "evolutions";
 const STORE = "autosave";
 const KEY = "latest";
 const BLOB = "blob:";
+/** The cache with the saves, and the lock that keeps two tabs from mixing theirs. */
+const CACHE = "evolutions-autosave";
+const PATH = "/autosave/";
 
 export interface Slot {
   info: AutosaveInfo;
@@ -20,7 +25,8 @@ export interface Slot {
 
 interface StoredSlot {
   info: AutosaveInfo;
-  bytes: ArrayBuffer;
+  /** The key of the world's save, or the save itself when it is in IndexedDB. */
+  bytes: string | ArrayBuffer;
   branches?: SavedBranches<string>;
 }
 
@@ -62,39 +68,87 @@ function keyOf(bytes: Uint8Array): string {
 /** The keys in the latest slot written or read in this session. */
 let storedKeys = new Set<string>();
 
-function put(slot: Slot): Promise<void> {
-  const blobs = new Map<string, Uint8Array>();
-  const ref = (b: Uint8Array) => {
-    const k = keyOf(b);
-    blobs.set(k, b);
-    return k;
-  };
-  const stored: StoredSlot = {
-    info: slot.info,
-    bytes: slot.bytes,
-    branches: slot.branches && {
-      ...slot.branches,
-      list: slot.branches.list.map((b) => ({ ...b, head: b.head && ref(b.head), checkpoints: b.checkpoints.map((c) => ({ ...c, bytes: ref(c.bytes) })) })),
-    },
-  };
-  const used = new Set(blobs.keys());
+/** The keys a stored slot refers to: the world's first, then the branches'. */
+function keysIn(slot: StoredSlot | undefined): string[] {
+  const world = typeof slot?.bytes === "string" ? [slot.bytes] : [];
+  return [...world, ...(slot?.branches?.list.flatMap((b) => [...(b.head ? [b.head] : []), ...b.checkpoints.map((c) => c.bytes)]) ?? [])];
+}
+
+/** The cache for the saves, or undefined where the browser has none. */
+async function openCache(): Promise<Cache | undefined> {
+  if (!globalThis.caches || !globalThis.navigator?.locks) return undefined;
+  return caches.open(CACHE).catch(() => undefined);
+}
+
+/** Runs `fn` while no other tab reads or writes the autosave: the cache is not part of a transaction. */
+const locked = <T>(fn: () => Promise<T>): Promise<T> => (globalThis.navigator?.locks ? (navigator.locks.request(CACHE, fn) as Promise<T>) : fn());
+
+const readSlot = () =>
+  run("readonly", (s) => {
+    const req: IDBRequest<StoredSlot | undefined> = s.get(KEY);
+    return () => req.result;
+  });
+
+/** Stores the slot. The stored one stays complete until the new one is, except that `makeRoom` gives up its branches first. */
+function put(slot: Slot, makeRoom = false): Promise<void> {
+  return locked(async () => {
+    const cache = await openCache();
+    const blobs = new Map<string, Uint8Array>();
+    const ref = (b: Uint8Array) => {
+      const k = keyOf(b);
+      blobs.set(k, b);
+      return k;
+    };
+    const stored: StoredSlot = {
+      info: slot.info,
+      bytes: cache ? ref(new Uint8Array(slot.bytes)) : slot.bytes,
+      branches: slot.branches && {
+        ...slot.branches,
+        list: slot.branches.list.map((b) => ({ ...b, head: b.head && ref(b.head), checkpoints: b.checkpoints.map((c) => ({ ...c, bytes: ref(c.bytes) })) })),
+      },
+    };
+    if (!cache) {
+      await putSlot(stored, blobs);
+    } else {
+      const old = await readSlot();
+      const keep = new Set([...blobs.keys(), ...(makeRoom ? keysIn(old && { ...old, branches: undefined }) : keysIn(old))]);
+      const have = new Set((await cache.keys()).map((r) => new URL(r.url).pathname.slice(PATH.length)));
+      const drop = async (needed: { has(k: string): boolean }) => {
+        for (const k of have) if (!needed.has(k) && (await cache.delete(PATH + k))) have.delete(k);
+      };
+      // Also what an interrupted or failed save left behind.
+      await drop(keep);
+      for (const [k, b] of blobs) {
+        if (have.has(k)) continue;
+        await cache.put(PATH + k, new Response(b));
+        have.add(k);
+      }
+      await putSlot(stored, new Map());
+      // The new slot is stored: what cannot be dropped now goes with the next save.
+      await drop(blobs).catch(() => {});
+    }
+    storedKeys = new Set(blobs.keys());
+  });
+}
+
+/** Writes the slot to IndexedDB with the saves it needs there, and drops all others. */
+function putSlot(stored: StoredSlot, blobs: Map<string, Uint8Array>): Promise<void> {
+  const missing = new Map(blobs);
   return run("readwrite", (s) => {
     const have = s.getAllKeys();
     have.onsuccess = () => {
       // What is no longer needed goes first, to make room.
-      for (const k of have.result) if (String(k).startsWith(BLOB) && !blobs.delete(String(k))) s.delete(k);
-      for (const [k, b] of blobs) s.put(b, k);
+      for (const k of have.result) if (String(k).startsWith(BLOB) && !missing.delete(String(k))) s.delete(k);
+      for (const [k, b] of missing) s.put(b, k);
       s.put(stored, KEY);
     };
-    return () => {
-      storedKeys = used;
-    };
+    return () => {};
   });
 }
 
 /** The branches' saves take at most this much, however much room the browser reports: it may have less. */
 export const MAX_SAVED_BYTES = 384 * 1024 * 1024;
-/** …and at most this share of the quota. Browsers may free the space of deleted data late (Chromium's private windows never do), so what is stored must stay well below it. */
+/** …and at most this share of the quota: the old saves are only dropped once the new ones are stored, and browsers may free their space late. */
 const QUOTA_SHARE = 0.4;
 
 async function savedBudget(): Promise<number> {
@@ -145,37 +199,52 @@ export async function writeAutosave(slot: Slot): Promise<boolean> {
       }
     }
   }
-  await put({ info: slot.info, bytes: slot.bytes });
+  const world = { info: slot.info, bytes: slot.bytes };
+  await put(world).catch((e) => {
+    if (e?.name !== "QuotaExceededError") throw e;
+    return put(world, true);
+  });
   return false;
 }
 
-/** What the autosave holds, without loading the branches. */
+/** What the autosave holds, without loading it. */
 export const readAutosaveInfo = () =>
-  run("readonly", (s) => {
-    const req: IDBRequest<StoredSlot | undefined> = s.get(KEY);
-    return () => req.result?.info;
+  locked(async () => {
+    const slot = await readSlot();
+    if (typeof slot?.bytes === "string" && !(await (await openCache())?.match(PATH + slot.bytes))) return undefined;
+    return slot?.info;
   });
 
-export async function readAutosave(): Promise<Slot | undefined> {
+/** The stored slot and the saves it refers to, as far as they are there. */
+async function load() {
   const blobs = new Map<string, Uint8Array>();
   const stored = await run("readonly", (s) => {
     const req: IDBRequest<StoredSlot | undefined> = s.get(KEY);
     req.onsuccess = () => {
-      const wanted = new Set(req.result?.branches?.list.flatMap((b) => [...(b.head ? [b.head] : []), ...b.checkpoints.map((c) => c.bytes)]));
-      for (const k of wanted) {
+      for (const k of new Set(keysIn(req.result))) {
         const r: IDBRequest<Uint8Array | undefined> = s.get(k);
-        r.onsuccess = () => {
-          if (!r.result) return;
-          blobs.set(k, r.result);
-          keys.set(r.result, k);
-        };
+        r.onsuccess = () => r.result && blobs.set(k, r.result);
       }
     };
     return () => req.result;
   });
+  const missing = new Set(keysIn(stored).filter((k) => !blobs.has(k)));
+  const cache = missing.size ? await openCache() : undefined;
+  for (const k of cache ? missing : []) {
+    const r = await cache!.match(PATH + k);
+    if (r) blobs.set(k, new Uint8Array(await r.arrayBuffer()));
+  }
+  return { stored, blobs };
+}
+
+export async function readAutosave(): Promise<Slot | undefined> {
+  const { stored, blobs } = await locked(load);
   if (!stored) return undefined;
+  for (const [k, b] of blobs) keys.set(b, k);
   storedKeys = new Set(blobs.keys());
-  const { info, bytes, branches: b } = stored;
+  const { info, branches: b } = stored;
+  const bytes = typeof stored.bytes === "string" ? (blobs.get(stored.bytes)?.buffer as ArrayBuffer | undefined) : stored.bytes;
+  if (!bytes) return undefined;
   if (!b) return { info, bytes };
   const list = b.list.map((x) => ({
     ...x,
