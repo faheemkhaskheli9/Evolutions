@@ -10,7 +10,7 @@ use evo_engine::population::multinomial_resample;
 use evo_engine::rng::Rng;
 use evo_engine::traits::{Trait, N_TRAITS};
 use evo_engine::world::{LandShape, WorldGenParams};
-use evo_engine::{FounderGroup, Mode, NewWorld, Simulation};
+use evo_engine::{FounderGroup, Intervention, Mode, NewWorld, Simulation};
 
 fn arch(seed: u64, diversity: f32) -> (GenomeArch, AlleleTable) {
     let mut table = AlleleTable::default();
@@ -1780,4 +1780,114 @@ fn user_template_recreates_the_world() {
         assert_eq!(back.display_name(), "Lesson 3");
         assert_eq!(back.state_hash(), original.state_hash());
     }
+}
+
+fn island(founders: Option<Vec<FounderGroup>>) -> Simulation {
+    Simulation::new(NewWorld {
+        template: "island_dwarfism".into(),
+        seed: 3,
+        gen: None,
+        founders,
+        realism: None,
+        label: None,
+        edits: vec![],
+        designs: vec![],
+    })
+    .unwrap()
+}
+
+/// A damaged save is refused, or runs: it never crashes the engine, which would take the
+/// whole app down.
+#[test]
+fn damaged_saves_never_crash() {
+    for mode in [Mode::Individual, Mode::Population] {
+        let mut sim = island(None);
+        sim.run_steps(3);
+        sim.set_mode(mode).unwrap();
+        sim.run_steps(2);
+        let good = sim.save_bytes().unwrap();
+        assert!(Simulation::load_bytes(&good).is_ok());
+        let mut rng = Rng::new(9);
+        for _ in 0..1500 {
+            let mut bytes = good.clone();
+            let at = 8 + rng.below(bytes.len() - 11);
+            for b in &mut bytes[at..at + 3] {
+                *b = rng.below(256) as u8;
+            }
+            if let Ok(mut s) = Simulation::load_bytes(&bytes) {
+                s.run_steps(2);
+            }
+        }
+        // Saves whose references point nowhere.
+        let refuse = |what: &str, damage: &dyn Fn(&mut Simulation)| {
+            let mut s = Simulation::load_bytes(&good).unwrap();
+            damage(&mut s);
+            let bytes = s.save_bytes().unwrap();
+            assert!(
+                Simulation::load_bytes(&bytes).is_err(),
+                "{mode:?}: {what} was accepted"
+            );
+        };
+        refuse("a map layer that is too short", &|s| {
+            s.world.forage_max.pop();
+        });
+        refuse("a map layer that is not a number", &|s| {
+            s.world.forage_max[0] = f32::NAN
+        });
+        if mode == Mode::Individual {
+            refuse("an unknown species", &|s| s.animals[0].species = 999);
+            refuse("an unknown allele", &|s| {
+                s.animals[0].genome.hap[0][0] = u32::MAX - 1
+            });
+            refuse("a bad heading", &|s| s.animals[0].disperse_dir = 200);
+        } else {
+            refuse("a deme of an unknown species", &|s| {
+                s.demes[0].species = 999
+            });
+        }
+    }
+}
+
+/// Founders added while the world runs are checked and delayed like those it starts with.
+#[test]
+fn added_founders_are_checked_and_delayed() {
+    let group = |count, diversity, delay_years| FounderGroup {
+        species: "hare".into(),
+        count,
+        diversity,
+        region: None,
+        delay_years,
+    };
+    let add = |sim: &mut Simulation, group| {
+        sim.apply(Intervention::AddFounders {
+            group,
+            design: None,
+        })
+    };
+    let mut sim = island(Some(vec![]));
+    let hash = sim.state_hash();
+    for bad in [
+        group(0, 0.5, 0.0),
+        group(10, f32::NAN, 0.0),
+        group(10, 2.0, 0.0),
+        group(10, 0.5, -1.0),
+        FounderGroup {
+            region: Some((0.5, 0.5, f32::NAN)),
+            ..group(10, 0.5, 0.0)
+        },
+    ] {
+        assert!(add(&mut sim, bad).is_err());
+    }
+    assert_eq!(sim.state_hash(), hash);
+
+    assert!(sim.is_extinct());
+    sim.set_mode(Mode::Population).unwrap();
+    sim.run_steps(5);
+    add(&mut sim, group(200, 0.5, 3.0)).unwrap();
+    assert_eq!(sim.population(), 0);
+    assert!(!sim.is_extinct(), "a release is still to come");
+    sim.run_steps(2);
+    assert_eq!(sim.population(), 0);
+    sim.run_steps(1);
+    assert!(sim.population() > 0);
 }

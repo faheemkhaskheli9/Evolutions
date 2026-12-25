@@ -223,6 +223,33 @@ impl GenomeArch {
         self.loci.len()
     }
 
+    /// Whether every index in a loaded architecture is in range, given `n_alleles`
+    /// alleles, and the chromosomes cover the loci in order without gaps.
+    pub(crate) fn is_consistent(&self, n_alleles: u32) -> bool {
+        let n = self.loci.len();
+        let mut next = 0;
+        let covered = self.chrom_range.iter().all(|&(s, e)| {
+            // A chromosome without loci is stored as (0, 0).
+            let empty = (s, e) == (0, 0);
+            let ok = empty || (s == next && e >= s);
+            if !empty {
+                next = e;
+            }
+            ok
+        }) && next == n;
+        covered
+            && self.chrom_len.len() == self.chrom_range.len()
+            && self.chrom_len.iter().all(|l| (0.0..=100.0).contains(l))
+            && self.founder_alleles.len() == n
+            && self
+                .founder_alleles
+                .iter()
+                .all(|pool| !pool.is_empty() && pool.iter().all(|&a| a < n_alleles))
+            && [&self.trait_loci, &self.neutral_loci, &self.dmi_loci]
+                .iter()
+                .all(|loci| loci.iter().all(|&l| l < n))
+    }
+
     /// Builds a new architecture and its founder alleles so that founders have
     /// the requested trait means, phenotypic variances and heritabilities.
     pub fn create(id: u16, spec: &FounderSpec, table: &mut AlleleTable, rng: &mut Rng) -> Self {

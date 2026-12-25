@@ -27,7 +27,8 @@ export const DEFAULT_BUDGET = 200 * 1024 * 1024;
  * whose neighbours are closest together relative to its age is dropped, so recent
  * history stays dense and older history gets sparser (roughly log-spaced). The first
  * is kept while there are more than two, and the latest always; checkpoints taken
- * before an intervention count double.
+ * before an intervention count double. The one before the latest jump is not thinned,
+ * so that jump can always be rewound.
  */
 export class CheckpointStore {
   private list: Checkpoint[] = [];
@@ -75,7 +76,9 @@ export class CheckpointStore {
       let drop = 0;
       if (this.list.length > 2) {
         let best = Infinity;
+        const lastJump = this.list.map((c) => c.reason).lastIndexOf("jump");
         for (let i = 1; i < this.list.length - 1; i++) {
+          if (i === lastJump) continue;
           const c = this.list[i];
           const gap = this.list[i + 1].year - this.list[i - 1].year;
           const score = (gap / (now - c.year + 1)) * (c.reason === "intervention" ? 2 : 1);

@@ -107,3 +107,44 @@ fn export_files_have_the_documented_columns() {
     assert!(settings["gen"]["width"].as_u64().unwrap() > 0);
     assert!(!settings["founders"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn bad_options_are_refused() {
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_evo"))
+            .arg("run")
+            .args(args)
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8(out.stderr).unwrap())
+    };
+    for (args, message) in [
+        (&["years", "0"][..], "unexpected argument 'years'"),
+        (&["--quiet", "extra"], "unexpected argument 'extra'"),
+        (&["--out", "--quiet"], "--out needs a value"),
+        (&["--yeers", "5"], "unknown option '--yeers'"),
+        (&["--seed", "1", "--seed", "2"], "--seed is given twice"),
+        (
+            &["--load", "a.evo", "--seed", "2"],
+            "--load cannot be combined with --seed",
+        ),
+    ] {
+        let (code, err) = run(args);
+        assert_eq!(code, Some(2), "{args:?}: {err}");
+        assert!(err.contains(message), "{args:?}: {err}");
+    }
+    let dir = temp_dir("unwritable");
+    let out = dir.join("missing").join("run.evo");
+    let (code, err) = run(&[
+        "--template",
+        "blank",
+        "--years",
+        "0",
+        "--quiet",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("cannot write"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

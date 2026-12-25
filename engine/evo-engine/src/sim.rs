@@ -4,7 +4,7 @@
 
 use crate::animal::{Animal, Cause, Sex};
 use crate::designer::SpeciesDesign;
-use crate::genetics::{AlleleTable, Genome, GenomeArch, MutationRates};
+use crate::genetics::{AlleleTable, Genome, GenomeArch, MutationRates, NO_PARENT, NO_TRAIT};
 use crate::individual::Grid;
 use crate::params::{Realism, SimParams};
 use crate::physiology::{derive, growth_mass};
@@ -249,17 +249,7 @@ impl Simulation {
         );
         for g in cfg.founders.unwrap_or(tmpl.founders) {
             if g.delay_years > 0.0 {
-                sim.event(
-                    EventKind::Info,
-                    None,
-                    format!(
-                        "{} {} will be released in year {:.0}.",
-                        g.count,
-                        sim.species_name(&g.species),
-                        g.delay_years
-                    ),
-                );
-                sim.scheduled.push((g.delay_years as f64, g));
+                sim.schedule_founders(g);
             } else {
                 sim.add_founders(&g)?;
             }
@@ -907,6 +897,27 @@ impl Simulation {
         }
     }
 
+    /// Whether nothing is alive and no founder group is still waiting to be released.
+    pub fn is_extinct(&self) -> bool {
+        self.population() == 0 && self.scheduled.is_empty()
+    }
+
+    /// Queues a founder group for release `delay_years` from now.
+    fn schedule_founders(&mut self, g: FounderGroup) {
+        let at = self.year() + g.delay_years as f64;
+        self.event(
+            EventKind::Info,
+            None,
+            format!(
+                "{} {} will be released in year {:.0}.",
+                g.count,
+                self.species_name(&g.species),
+                at
+            ),
+        );
+        self.scheduled.push((at, g));
+    }
+
     fn species_check(&mut self) {
         let (pops, groups) = match self.mode {
             Mode::Individual => self.pops_from_animals(),
@@ -1319,7 +1330,16 @@ impl Simulation {
                     Some(d) => self.register_design(d)?,
                     None => false,
                 };
-                if let Err(e) = self.add_founders(&group) {
+                let released = validate_founders(std::slice::from_ref(&group), &self.designs)
+                    .and_then(|()| {
+                        if group.delay_years > 0.0 {
+                            self.schedule_founders(group);
+                            Ok(())
+                        } else {
+                            self.add_founders(&group).map(|_| ())
+                        }
+                    });
+                if let Err(e) = released {
                     if added {
                         self.designs.pop();
                     }
@@ -1455,14 +1475,10 @@ impl Simulation {
         for a in kept.iter_mut() {
             // Parent links point to the nearest surviving ancestor, if any.
             let mut p = a.parent;
-            while p != crate::genetics::NO_PARENT && remap[p as usize] == u32::MAX {
+            while p != NO_PARENT && remap[p as usize] == u32::MAX {
                 p = self.alleles.alleles[p as usize].parent;
             }
-            a.parent = if p == crate::genetics::NO_PARENT {
-                p
-            } else {
-                remap[p as usize]
-            };
+            a.parent = if p == NO_PARENT { p } else { remap[p as usize] };
         }
         let rg = |g: &mut Genome| {
             for h in g.hap.iter_mut() {
@@ -1592,31 +1608,79 @@ impl Simulation {
         if !(p.year_days.is_finite() && p.year_days > 0.0) {
             return Err("invalid year length".into());
         }
-        let tiles = self.world.w * self.world.h;
-        if self.world.w == 0 || self.world.elevation.len() != tiles {
+        let world = &self.world;
+        if world.w == 0
+            || world.h == 0
+            || world
+                .w
+                .checked_mul(world.h)
+                .is_none_or(|tiles| !world.layers_match(tiles))
+        {
             return Err("world size does not match its terrain".into());
         }
-        if self
-            .alleles
-            .alleles
-            .iter()
-            .any(|a| a.uid >= self.alleles.next_uid)
-        {
-            return Err("allele table out of range".into());
+        let table = &self.alleles;
+        let n_alleles = table.alleles.len() as u32;
+        let is_trait = |t: u8| t == NO_TRAIT || (t as usize) < N_TRAITS;
+        for (i, a) in table.alleles.iter().enumerate() {
+            // Parents are always created first, so parent links cannot form a loop.
+            if a.uid >= table.next_uid
+                || (a.parent != NO_PARENT && a.parent as usize >= i)
+                || !a.effects.iter().all(|e| is_trait(e.0))
+            {
+                return Err("allele table out of range".into());
+            }
+        }
+        if !self.archs.iter().all(|a| a.is_consistent(n_alleles)) {
+            return Err("genome map out of range".into());
+        }
+        let n_species = self.species.list.len() as u32;
+        for (i, s) in self.species.list.iter().enumerate() {
+            if s.id as usize != i
+                || s.arch as usize >= self.archs.len()
+                || s.parent.is_some_and(|p| p as usize >= i)
+            {
+                return Err("species out of range".into());
+            }
         }
         let n_patches = (self.patches_w() * self.patches_h()) as u32;
-        let n_species = self.species.list.len() as u32;
         for d in self.demes.iter().chain(&self.frozen) {
             let arch = self
                 .archs
                 .get(d.arch as usize)
                 .ok_or("deme with unknown genome")?;
-            if d.patch >= n_patches || d.species >= n_species || d.freqs.len() != arch.loci.len() {
+            let heads = d
+                .females
+                .iter()
+                .chain(&d.males)
+                .try_fold(0u32, |sum, &n| sum.checked_add(n));
+            if d.patch >= n_patches
+                || d.species >= n_species
+                || d.females.len() != crate::population::AGE_CLASSES
+                || d.males.len() != crate::population::AGE_CLASSES
+                || heads.is_none()
+                || d.freqs.len() != arch.loci.len()
+                || d.freqs.iter().flatten().any(|&(a, _)| a >= n_alleles)
+            {
                 return Err("deme out of range".into());
             }
         }
         for a in &self.animals {
-            if a.arch as usize >= self.archs.len() || a.species >= n_species {
+            let Some(arch) = self.archs.get(a.arch as usize) else {
+                return Err("animal with unknown genome".into());
+            };
+            let fits = |g: &Genome| {
+                g.hap
+                    .iter()
+                    .all(|h| h.len() == arch.loci.len() && h.iter().all(|&x| x < n_alleles))
+            };
+            let embryos = a.pregnancy.iter().flat_map(|p| &p.embryos);
+            if a.species >= n_species
+                || !a.x.is_finite()
+                || !a.y.is_finite()
+                || a.disperse_dir as usize >= crate::world::DIRS.len()
+                || !fits(&a.genome)
+                || !embryos.map(|e| &e.0).all(fits)
+            {
                 return Err("animal out of range".into());
             }
         }

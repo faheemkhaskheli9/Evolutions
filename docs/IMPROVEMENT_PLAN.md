@@ -206,3 +206,11 @@ Effect on results: same distributions, different draws. So fixed-seed runs diffe
 - **Engine:** no change was needed; branches are loads of the same save, and determinism does the rest.
 - **Tests:** `branches_diverge_only_after_their_difference` (Rust: two branches with the same actions keep the same state hash; one with an extra climate shift matches them sample for sample and event for event up to it and differs afterwards); Vitest for forking checkpoint stores, the branch set, `splitYear`, `diffEvents` and `sharedSpecies`; an e2e step that branches, jumps, switches back and checks the hashes match, adds a branch with a climate shift and checks it diverges, opens the comparison (charts, split year, the climate shift listed only in that branch) and branches from a checkpoint.
 - **Not yet:** branches are not kept across reloads or inside a `.evo` file (each branch is saved on its own); the comparison shows two branches at a time; checkpoints count against the memory budget per branch, not in total.
+
+## Phase 17: Robustness review (done)
+
+- **Saves:** `Simulation::validate` checks the sizes, indices and ranges of every part of a loaded save (world layers, genomes, animals, demes, species), so a damaged file is refused with a message instead of crashing the engine.
+- **Interventions:** founders added by `AddFounders` get the same checks as a new world's founders, and their release delay is honoured. `Simulation::is_extinct` counts founders still waiting for release, so a run no longer stops before they arrive.
+- **CLI:** unknown, repeated, incomplete and conflicting options are errors rather than being ignored; failed writes are reported without a panic; the summary uses the last sample that has animals.
+- **App:** a chosen Population or Macro mode also holds for a new world; commands that replace the world wait while a jump or rewind is running; a failed branch switch or comparison leaves the current world as it was; keys pressed in a dialog, or undo in a text field, no longer reach the world behind it; the checkpoint before the latest jump is never thinned out, so that jump can always be rewound.
+- **Tests:** `damaged_saves_never_crash`, `added_founders_are_checked_and_delayed`, `bad_options_are_refused`; Vitest for the kept jump checkpoint; e2e steps for the mode choice and for keys in a dialog.

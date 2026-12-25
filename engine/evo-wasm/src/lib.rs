@@ -142,6 +142,11 @@ impl Engine {
         self.sim.population() as f64
     }
 
+    /// Whether nothing is alive and no founder group is still waiting to be released.
+    pub fn is_extinct(&self) -> bool {
+        self.sim.is_extinct()
+    }
+
     pub fn individual_cap(&self) -> u32 {
         self.sim.params.individual_cap as u32
     }

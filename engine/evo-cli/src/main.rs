@@ -44,22 +44,43 @@ fn usage() -> ! {
     std::process::exit(2)
 }
 
-fn parse(args: &[String]) -> HashMap<String, String> {
-    let mut m = HashMap::new();
-    let mut i = 0;
-    while i < args.len() {
-        let k = args[i].trim_start_matches("--").to_string();
-        if i + 1 < args.len() && !args[i + 1].starts_with("--") {
-            m.insert(k, args[i + 1].clone());
-            i += 2;
-        } else {
-            m.insert(k, "true".into());
-            i += 1;
-        }
-    }
-    m
+fn fail(message: impl std::fmt::Display) -> ! {
+    eprintln!("{message}");
+    std::process::exit(1)
 }
 
+fn write(path: &str, data: impl AsRef<[u8]>) {
+    std::fs::write(path, data).unwrap_or_else(|e| fail(format!("cannot write {path}: {e}")));
+}
+
+/// Options that take no value.
+const RUN_FLAGS: &[&str] = &["strict", "quiet", "debug"];
+
+fn parse(args: &[String]) -> Result<HashMap<String, String>, String> {
+    let mut m = HashMap::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let Some(key) = arg.strip_prefix("--") else {
+            return Err(format!("unexpected argument '{arg}'"));
+        };
+        let value = if RUN_FLAGS.contains(&key) {
+            "true".to_string()
+        } else if RUN_OPTIONS.contains(&key) {
+            match args.next() {
+                Some(v) if !v.starts_with("--") => v.clone(),
+                _ => return Err(format!("--{key} needs a value")),
+            }
+        } else {
+            return Err(format!("unknown option '{arg}'"));
+        };
+        if m.insert(key.to_string(), value).is_some() {
+            return Err(format!("--{key} is given twice"));
+        }
+    }
+    Ok(m)
+}
+
+/// Options that take a value.
 const RUN_OPTIONS: &[&str] = &[
     "template",
     "template-file",
@@ -68,7 +89,6 @@ const RUN_OPTIONS: &[&str] = &[
     "years",
     "mode",
     "individual-years",
-    "strict",
     "load",
     "out",
     "csv",
@@ -76,8 +96,6 @@ const RUN_OPTIONS: &[&str] = &[
     "newick",
     "why",
     "settings",
-    "quiet",
-    "debug",
 ];
 
 /// Parses `--key value`, exiting with a message (rather than silently using the default)
@@ -110,7 +128,7 @@ fn summary(sim: &Simulation) {
             .metrics
             .series
             .get(&s.id)
-            .and_then(|v| v.last())
+            .and_then(|v| v.iter().rev().find(|m| m.n > 0).or(v.last()))
             .map(|l| l.mean.clone());
         let status = match s.extinct_year {
             Some(y) => format!("extinct at year {y:.0}"),
@@ -153,20 +171,18 @@ fn main() {
             summary(&sim);
         }
         "run" => {
-            let o = parse(&args[1..]);
-            let mut keys: Vec<_> = o
-                .keys()
-                .filter(|k| !RUN_OPTIONS.contains(&k.as_str()))
-                .collect();
-            keys.sort();
-            if let Some(k) = keys.first() {
-                eprintln!("unknown option '{k}'");
-                usage();
-            }
-            if o.contains_key("template-file") {
-                for k in ["template", "strict", "load"] {
-                    if o.contains_key(k) {
-                        eprintln!("--template-file cannot be combined with --{k}");
+            let o = parse(&args[1..]).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                usage()
+            });
+            // A save or template already fixes these, so they would have no effect.
+            for (source, excluded) in [
+                ("template-file", &["template", "strict", "load"][..]),
+                ("load", &["template", "strict", "seed"][..]),
+            ] {
+                for k in excluded {
+                    if o.contains_key(source) && o.contains_key(*k) {
+                        eprintln!("--{source} cannot be combined with --{k}");
                         std::process::exit(2)
                     }
                 }
@@ -235,19 +251,16 @@ fn main() {
             let end_year = start_year + years;
             let mut last_report = sim.year();
             if mode == "population" || mode == "macro" {
-                let _ = sim.set_mode(Mode::Population);
+                sim.set_mode(Mode::Population).unwrap_or_else(|e| fail(e));
             } else if mode == "individual" {
-                if let Err(e) = sim.set_mode(Mode::Individual) {
-                    eprintln!("{e}");
-                    std::process::exit(1)
-                }
+                sim.set_mode(Mode::Individual).unwrap_or_else(|e| fail(e));
             }
             while sim.year() < end_year {
                 if mode == "auto"
                     && sim.mode == Mode::Individual
                     && sim.year() - start_year >= watch
                 {
-                    let _ = sim.set_mode(Mode::Population);
+                    sim.set_mode(Mode::Population).unwrap_or_else(|e| fail(e));
                 }
                 // Macro mode takes 1,000-year steps while at least one fits before the
                 // end (in auto mode, only for a long run); Population mode finishes.
@@ -260,7 +273,7 @@ fn main() {
                         Mode::Population
                     };
                     if sim.mode != want {
-                        let _ = sim.set_mode(want);
+                        sim.set_mode(want).unwrap_or_else(|e| fail(e));
                     }
                 }
                 sim.step();
@@ -291,7 +304,7 @@ fn main() {
                         start.elapsed().as_secs_f64()
                     );
                 }
-                if sim.population() == 0 {
+                if sim.is_extinct() {
                     println!("All life has died out at year {:.1}.", sim.year());
                     break;
                 }
@@ -305,17 +318,18 @@ fn main() {
                 }
             }
             if let Some(dir) = o.get("csv") {
-                std::fs::create_dir_all(dir).expect("create csv dir");
+                std::fs::create_dir_all(dir)
+                    .unwrap_or_else(|e| fail(format!("cannot create {dir}: {e}")));
                 for (name, out) in sim.species_csv_files() {
-                    std::fs::write(format!("{dir}/{name}"), out).expect("write csv");
+                    write(&format!("{dir}/{name}"), out);
                 }
             }
             if let Some(path) = o.get("chronicle") {
-                std::fs::write(path, sim.chronicle_csv()).expect("write chronicle");
+                write(path, sim.chronicle_csv());
             }
             if let Some(path) = o.get("settings") {
                 let json = serde_json::to_string_pretty(&sim.settings_json()).unwrap();
-                std::fs::write(path, json).expect("write settings");
+                write(path, json);
             }
             if let Some(path) = o.get("save-template") {
                 let name = sim.display_name().to_string();
@@ -323,16 +337,16 @@ fn main() {
                     eprintln!("{e}");
                     std::process::exit(1)
                 });
-                std::fs::write(path, t.to_json()).expect("write template");
+                write(path, t.to_json());
             }
             if let Some(path) = o.get("why") {
-                std::fs::write(path, sim.explanations_json().to_string()).expect("write why");
+                write(path, sim.explanations_json().to_string());
             }
             if let Some(path) = o.get("newick") {
-                std::fs::write(path, sim.newick()).expect("write newick");
+                write(path, sim.newick());
             }
             if let Some(path) = o.get("out") {
-                std::fs::write(path, sim.save_bytes().expect("serialize")).expect("write save");
+                write(path, sim.save_bytes().unwrap_or_else(|e| fail(e)));
                 if !quiet {
                     println!("\nSaved to {path}");
                 }

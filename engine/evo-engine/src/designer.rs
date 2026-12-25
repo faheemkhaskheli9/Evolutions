@@ -527,7 +527,7 @@ fn check(p: &Phenotype, world: Option<&World>) -> (Preview, Vec<Problem>) {
                 ok += 1;
             }
         }
-        (land > 0).then(|| ok as f32 / land as f32)
+        (land > 0).then_some(ok as f32 / land as f32)
     });
     if let Some(h) = habitable {
         if h == 0.0 {
