@@ -146,6 +146,41 @@ pub struct World {
 }
 
 impl World {
+    /// Whether every per-tile layer has exactly `tiles` finite entries (latitudes: one
+    /// per row) that the vegetation and water code can use.
+    pub(crate) fn layers_match(&self, tiles: usize) -> bool {
+        [
+            &self.elevation,
+            &self.river_flow,
+            &self.water_access,
+            &self.continentality,
+            &self.temp_base,
+            &self.temp_amp,
+            &self.precip,
+            &self.npp,
+            &self.forage,
+            &self.forage_max,
+            &self.roughage,
+            &self.roughage_max,
+            &self.carcass,
+        ]
+        .iter()
+        .all(|layer| layer.len() == tiles && layer.iter().all(|v| v.is_finite()))
+            && [&self.forage_max, &self.roughage_max]
+                .iter()
+                .all(|max| max.iter().all(|&m| m >= 0.0))
+            && self.global_offset.is_finite()
+            && self.lat.len() == self.h
+            && self.water.len() == tiles
+            && self.water_dir.len() == tiles
+            && self
+                .water_dir
+                .iter()
+                .all(|&d| (d as usize) < DIRS.len() || d == HERE || d == NOWHERE)
+            && self.water_dist.len() == tiles
+            && self.biome.len() == tiles
+    }
+
     pub fn generate(gen: WorldGenParams, seed: u64) -> World {
         let (w, h) = (gen.width, gen.height);
         let n = w * h;
