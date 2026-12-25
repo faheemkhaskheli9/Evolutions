@@ -1,7 +1,7 @@
 // End-to-end smoke test: build output served by `vite preview`, driven in Chromium.
 // Usage: npm run build && npm run test:e2e   (set SHOTS=dir to save screenshots)
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
@@ -24,11 +24,10 @@ await new Promise((resolve, reject) => {
   setTimeout(() => reject(new Error("preview did not start")), 20000);
 });
 
-// A profile on disk, as in a normal window. Playwright's default is an in-memory one, where
-// Chromium never frees overwritten IndexedDB data: a run's autosaves then fill the quota.
-const profile = mkdtempSync(join(tmpdir(), "evo-profile-"));
-const browser = await chromium.launchPersistentContext(profile, { executablePath, args: ["--no-sandbox"], viewport: { width: 1400, height: 860 } });
-const page = await browser.newPage();
+// An in-memory profile, as in a private window: storage that is never freed there fills the
+// quota during a run, and the autosave then lacks the branches.
+const browser = await chromium.launch({ executablePath, args: ["--no-sandbox"] });
+const page = await browser.newPage({ viewport: { width: 1400, height: 860 } });
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
@@ -297,21 +296,22 @@ try {
   });
   await step("export data files", async () => {
     await page.getByRole("tab", { name: "World" }).click();
-    const download = async (name) => {
-      const [d] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name }).click()]);
+    // By file name: the time series come as two files, and the second may arrive after the next click.
+    const download = async (name, fileName) => {
+      const [d] = await Promise.all([page.waitForEvent("download", (x) => fileName.test(x.suggestedFilename())), page.getByRole("button", { name }).click()]);
       const file = join(tmpdir(), `evo-export-${process.pid}-${d.suggestedFilename()}`);
       await d.saveAs(file);
       return { name: d.suggestedFilename(), text: readFileSync(file, "utf8") };
     };
     const first = page.getByLabel("Species to export").locator("option").nth(1);
     await page.getByLabel("Species to export").selectOption({ value: await first.getAttribute("value") });
-    const series = await download("Time series (CSV)");
-    if (!/^species_\d+_.+\.csv$/.test(series.name) || !series.text.startsWith("year,n,het,body_mass,")) throw new Error(`bad time series ${series.name}`);
-    const chronicle = await download("Chronicle (CSV)");
+    const series = await download("Time series (CSV)", /^species_\d+_.+(?<!_popgen)\.csv$/);
+    if (!series.text.startsWith("year,n,het,body_mass,")) throw new Error(`bad time series ${series.name}`);
+    const chronicle = await download("Chronicle (CSV)", /^chronicle\.csv$/);
     if (!chronicle.text.startsWith("year,kind,species,species_name,text\n")) throw new Error("bad chronicle header");
-    const tree = await download("Phylogeny (Newick)");
+    const tree = await download("Phylogeny (Newick)", /\.nwk$/);
     if (!/^\(.*\);$/.test(tree.text)) throw new Error("bad Newick");
-    const settings = JSON.parse((await download("Settings (JSON)")).text);
+    const settings = JSON.parse((await download("Settings (JSON)", /\.json$/)).text);
     if (settings.format !== "evolutions-settings" || settings.template !== "earth") throw new Error("bad settings");
   });
   await step("export a replay log and replay it", async () => {
@@ -504,6 +504,5 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
-  rmSync(profile, { recursive: true, force: true });
   server.kill();
 }

@@ -127,7 +127,7 @@ cargo run --release -p evo-cli -- info out/run.evo
 - **Macro mode speed:** 1,000,000 years on `earth` in under 10 minutes natively.
 
 The browser app has, in `app/web/`:
-- **Unit tests** (Vitest, under a second): `npm test`. They cover formatting and colour ramps, chart ticks, map-layer pixels, the engine client, autosave and the user-template store (with a fake IndexedDB), and a regression test for each unit-testable web bug from the audits.
+- **Unit tests** (Vitest, under a second): `npm test`. They cover formatting and colour ramps, chart ticks, map-layer pixels, the engine client, autosave and the user-template store (with a fake IndexedDB and Cache Storage), and a regression test for each unit-testable web bug from the audits.
 - **Lint** (ESLint with the TypeScript and React Hooks rules): `npm run lint`, which fails on any warning.
 - **An end-to-end smoke test:** `npm run build && npm run test:e2e`.
 
