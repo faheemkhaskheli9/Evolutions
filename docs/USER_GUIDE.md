@@ -206,7 +206,7 @@ The **Rewind** strip under the time bar runs from the start of the world (left) 
 - They are compressed and kept in memory, up to 200 MB. When that fills up, older checkpoints are thinned out: the recent past keeps many, the distant past fewer. The number of checkpoints and the memory they use are shown on the right.
 - **Rewinding discards what happened after the checkpoint**, including later checkpoints. Running forward again from the same checkpoint, with the same actions, gives exactly the same world as the first time.
 - In the **Chronicle**, the **⟲** button on an entry rewinds to the latest checkpoint before that event (for example, just before a climate shift you applied).
-- Checkpoints last for this session only. To keep a point in time, use **Save**.
+- Checkpoints are kept with the autosave of the world. To keep a point in time for good, use **Save**.
 
 ### Branches: what if?
 
@@ -223,7 +223,7 @@ Rewinding throws away what came after. A **branch** keeps it: the world's histor
 | **Remove…** | Removes another branch (the one shown can't be removed). |
 | **Compare…** | Opens the comparison of two branches. |
 
-Each branch has its own checkpoints and its own replay log. Only the branch on screen is simulated; the others wait, paused, where you left them. Switching takes a fraction of a second. You can keep up to 8 branches. Like checkpoints, they last for this session only: to keep a branch, switch to it and use **Save** or **Export replay**. A new, opened or replayed world starts with a single branch called **Main**.
+Each branch has its own checkpoints and its own replay log. Only the branch on screen is simulated; the others wait, paused, where you left them. Switching takes a fraction of a second. You can keep up to 8 branches. Branches and their checkpoints are autosaved with the world, so **Resume** brings them back. A saved file holds one branch: to share or keep a branch, switch to it and use **Save** or **Export replay**. A new, opened or replayed world starts with a single branch called **Main**.
 
 Branches are exact. Two branches given the same actions stay identical, step for step, and a branch with one extra intervention matches the other up to that intervention and differs only after it.
 
@@ -451,7 +451,7 @@ The world editor paints terrain and climate onto the world, so you can build exa
 1. In the **World** tab, click **✎ Edit world**. Time stops; it stays stopped while you edit (pressing play still works, and painting pauses it again).
 2. Pick a brush, a **Size** (radius in tiles; the smallest paints one tile) and a **Strength**.
 3. Drag on the flat map or the 3D world. The brush outline follows the pointer on the flat map. When you let go, the stroke is applied: rivers re-route, lakes fill, and temperature, rainfall, biomes and plant growth follow the new terrain.
-4. **↶ Undo** (Ctrl+Z) and **↷ Redo** (Ctrl+Shift+Z or Ctrl+Y) step through your strokes; undo restores the world exactly as it was. Once time runs again, earlier strokes can no longer be undone (use **Rewind** instead).
+4. **↶ Undo** (Ctrl+Z) and **↷ Redo** (Ctrl+Shift+Z or Ctrl+Y) step through your strokes; undo restores the world exactly as it was. The last 30 strokes can be undone, fewer in worlds with a lot of life or history. Once time runs again, earlier strokes can no longer be undone (use **Rewind** instead).
 5. Click **✓ Done editing** (or press Esc).
 
 | Brush | What it does |
@@ -460,8 +460,8 @@ The world editor paints terrain and climate onto the world, so you can build exa
 | **Sea** | Makes every tile under the brush sea (10–500 m deep by strength). A one-tile-wide sea is enough to stop animals walking across. |
 | **Land** | Makes every tile under the brush land (20–300 m high by strength): a land bridge or a new island. |
 | **Lake** | Digs a basin that fills with fresh water. Lakes must be inland: a basin open to the sea drains. |
-| **Wetter / Drier** | Adds or removes up to 1,000 mm of rain a year. |
-| **Warmer / Colder** | Changes the local average temperature by up to 10 °C. |
+| **Wetter / Drier** | Adds or removes up to 1,000 mm of rain a year, within 0–12,000 mm. |
+| **Warmer / Colder** | Changes the local average temperature by up to 10 °C, within −60 to 50 °C. |
 
 Animals standing where the brush makes sea or a lake drown, and the Chronicle says how many. Each stroke is logged in the Chronicle and in the replay log, so a replay paints the same strokes at the same moments and ends in the same world. Painted rainfall and temperature stay when you later reshape the terrain around them.
 
@@ -473,7 +473,7 @@ At the bottom of the **World** tab, **Deaths so far** breaks down causes of deat
 
 - **Save** (top bar) downloads the whole world as an `.evo` file: terrain, every genome, populations, species, history and chronicle.
 - **Open** (top bar, or **Open a saved world…** in the Create dialog) loads an `.evo` file and continues exactly where it left off. The same seed and save always continue identically. A damaged file is rejected with a message, and the current world stays open. Saves from older versions of the app still open.
-- **Autosave:** the app also keeps your latest world in the browser. It saves when the world is created or opened, after each jump, and once a minute while anything changes (time running, or an intervention while paused). When you come back, the Create dialog offers **Continue where you left off?** with the template, seed, year and save time; click **Resume**.
+- **Autosave:** the app also keeps your latest world in the browser. It saves when the world is created or opened, after each jump, and once a minute while anything changes (time running, or an intervention while paused). When you come back, the Create dialog offers **Continue where you left off?** with the template, seed, year and save time; click **Resume**. The world's branches and checkpoints come back too, if the browser had room to store them; when space is short, the checkpoints are left out first, then the other branches.
 
 ![Resume prompt in the Create dialog after reopening the app](guide/23-resume.png)
 
@@ -487,7 +487,7 @@ The app logs everything you do to a world with its date: interventions, introduc
 - **Open** a replay log (top bar or the Create dialog) to rebuild the world from its seed and replay every logged action at its date, up to the date it was exported. A progress card shows the year; **Stop here** cancels and keeps the current world.
 - **Replay from the start** does the same for the current world, as a check.
 
-When the replay ends, a message says whether the world is identical to the original run. It can differ if the log was made by another version of the app, or was edited. Worlds saved by versions without a replay log open normally but cannot be replayed.
+When the replay ends, a message says whether the world is identical to the original run. It can differ if the log was made by another version of the app, or was edited. The app tells you when a log comes from an older version of the model. Worlds saved by versions without a replay log open normally but cannot be replayed.
 
 ### Export data
 
@@ -516,7 +516,7 @@ When the replay ends, a message says whether the world is identical to the origi
 
 | Input | Action |
 |---|---|
-| **Space** | Play / pause. Ignored while you type in a box, during a jump, or when the key is held down. |
+| **Space** | Play / pause. If a button or link has the focus, it presses that instead. Ignored while you type in a box, during a jump, or when the key is held down. |
 | **Esc** | Cancel the armed tool (meteor, place species, watch region, world editor), even while a box has focus. |
 | **Ctrl+Z / Ctrl+Shift+Z** (or Ctrl+Y) | Undo or redo a world-editor stroke while the editor is on. |
 | **Scroll** on the map | Zoom in or out at the cursor. |

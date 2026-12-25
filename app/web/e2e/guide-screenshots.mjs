@@ -8,7 +8,7 @@ const PORT = 4181;
 const out = process.argv[2] ?? "../../docs/guide";
 mkdirSync(out, { recursive: true });
 
-const executablePath = [process.env.CHROMIUM_PATH, "/opt/pw-browsers/chromium_headless_shell-1194/chrome-linux/headless_shell"].find(
+const executablePath = [process.env.CHROMIUM_PATH, "/opt/pw-browsers/chromium_headless_shell"].find(
   (p) => p && existsSync(p),
 );
 const server = spawn(process.execPath, ["node_modules/vite/bin/vite.js", "preview", "--port", String(PORT), "--strictPort"], { stdio: "pipe" });

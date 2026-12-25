@@ -3,7 +3,6 @@ import { EngineClient } from "./engine/client";
 import { templateFileName } from "./engine/userTemplates";
 import type { AlleleInfo, AutosaveInfo, Brush, Catalog, CompareSide, DesignReport, FromWorker, Hydrology, ModeChoice, NewWorldConfig, SimEvent, SpeciesDesign, SpeciesDetail, SpeciesInfo, Status, StoredTemplate, Why, WorldInfo } from "./engine/protocol";
 import { designFromLibrary, loadDesigns, mergeDesigns, storeDesigns } from "./engine/designs";
-import { SpeciesDesigner } from "./components/SpeciesDesigner";
 import { CompareBranches } from "./components/CompareBranches";
 import type { BranchInfo } from "./engine/branches";
 import { inspectReply } from "./engine/protocol";
@@ -22,6 +21,7 @@ import type { CheckpointInfo } from "./engine/checkpoints";
 import { describeSpeed, downloadBlob, formatDate, formatYears, SPEEDS, type RGB } from "./util";
 
 // three.js is large; load it only when the 3D view is shown.
+const SpeciesDesigner = lazy(() => import("./components/SpeciesDesigner").then((m) => ({ default: m.SpeciesDesigner })));
 const WorldView3D = lazy(() => import("./components/WorldView3D").then((m) => ({ default: m.WorldView3D })));
 
 type Tab = "species" | "tree" | "events" | "inspect" | "world";
@@ -380,7 +380,8 @@ export default function App() {
         return;
       }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.code === "Space") {
+      // Space presses the button or link that has the focus.
+      if (e.code === "Space" && !(e.target instanceof Element && e.target.closest('button, a[href], summary, [role="button"], [role="menuitem"], [role="tab"]'))) {
         e.preventDefault();
         if (!e.repeat && world && !progress) togglePlay();
       }
@@ -851,15 +852,17 @@ export default function App() {
         />
       )}
       {designing && (
-        <SpeciesDesigner
-          catalog={catalog}
-          initial={designing.initial}
-          designs={myDesigns}
-          check={designing.withWorld && world ? checkWithWorld : checkAlone}
-          withWorld={designing.withWorld && !!world}
-          onSave={saveDesign}
-          onCancel={() => setDesigning(null)}
-        />
+        <Suspense fallback={null}>
+          <SpeciesDesigner
+            catalog={catalog}
+            initial={designing.initial}
+            designs={myDesigns}
+            check={designing.withWorld && world ? checkWithWorld : checkAlone}
+            withWorld={designing.withWorld && !!world}
+            onSave={saveDesign}
+            onCancel={() => setDesigning(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

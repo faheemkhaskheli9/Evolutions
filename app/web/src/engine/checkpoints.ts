@@ -114,6 +114,20 @@ export class CheckpointStore {
     return out;
   }
 
+  /** The checkpoints with their bytes, to be saved. */
+  entries(): Checkpoint[] {
+    return [...this.list];
+  }
+
+  /** A store holding saved `entries`. */
+  static of(entries: Checkpoint[]): CheckpointStore {
+    const out = new CheckpointStore();
+    out.list = [...entries];
+    out.total = entries.reduce((t, c) => t + c.size, 0);
+    out.nextId = entries.reduce((m, c) => Math.max(m, c.id), 0) + 1;
+    return out;
+  }
+
   clear() {
     this.list = [];
     this.total = 0;

@@ -134,7 +134,7 @@ Effect on results: same distributions, different draws. So fixed-seed runs diffe
 - **App:** a **Rewind** strip under the time bar shows the checkpoints by year, coloured by reason, with their count and memory.
 - **Engine:** no change to the simulation or save format. `evo-wasm` gains `state_hash()`.
 - **Tests:** `rewinding_to_a_checkpoint_reproduces_the_run` takes checkpoints across a mode switch and before an intervention, and checks each reaches the original's `state_hash()`. Vitest checks the store stays under 200 MB through a simulated 10,000-year run, keeps recent history denser, finds the checkpoint before an event, and round-trips compression. The e2e smoke test rewinds to the checkpoint before a 100-year jump, jumps again and compares state hashes, and uses **⟲** to undo a climate shift.
-- **Not done:** checkpoints are not stored with the autosave in IndexedDB, so they last for the session only. Branching from a checkpoint is #18.
+- **Since then:** branching from a checkpoint (#18), and checkpoints stored with the autosave (phase 18).
 
 ## Phase 10: Population-genetics charts (done, #20)
 
@@ -214,3 +214,13 @@ Effect on results: same distributions, different draws. So fixed-seed runs diffe
 - **CLI:** unknown, repeated, incomplete and conflicting options are errors rather than being ignored; failed writes are reported without a panic; the summary uses the last sample that has animals.
 - **App:** a chosen Population or Macro mode also holds for a new world; commands that replace the world wait while a jump or rewind is running; a failed branch switch or comparison leaves the current world as it was; keys pressed in a dialog, or undo in a text field, no longer reach the world behind it; the checkpoint before the latest jump is never thinned out, so that jump can always be rewound.
 - **Tests:** `damaged_saves_never_crash`, `added_founders_are_checked_and_delayed`, `bad_options_are_refused`; Vitest for the kept jump checkpoint; e2e steps for the mode choice and for keys in a dialog.
+
+## Phase 18: Follow-ups to the review (done)
+
+- **Autosave:** branches and checkpoints are stored with the world and come back with **Resume**. Each compressed save has its own IndexedDB key and is written once; the world and its keys change in one transaction, which also deletes saves no longer used. If they do not fit the browser's quota, the checkpoints are left out, then the branches, so the world itself is always saved as before. Older autosaves open as a single branch.
+- **World editor:** the undo history is limited to 128 MiB as well as 30 strokes (a world at year 100 takes about 7 MB a stroke); a failed undo or redo keeps the history; painted climate stays within −60 to 50 °C and 0 to 12,000 mm.
+- **Replay:** stops exactly at the exported date rather than up to a step past it, and says when a log comes from an older model version.
+- **Model:** `MODEL_VERSION` 7, because the climate limits can change the outcome of a log with extreme strokes. The save layout is unchanged.
+- **App:** Space presses the focused button instead of play/pause; an intervention that is refused leaves no checkpoint; the species designer and three.js load on demand, so the main script went from 772 kB to 225 kB.
+- **Tools:** Vite 8, Vitest 5 and typescript-eslint 8.77, which clears `npm audit`.
+- **Tests:** `undo_memory_is_limited`, `a_failed_redo_keeps_the_history`, `painted_climate_has_limits`, and more cases in `replay_log_reproduces_the_run`; Vitest for saving, restoring and thinning autosaved branches; an e2e step that checks branches and checkpoints after a reload.
