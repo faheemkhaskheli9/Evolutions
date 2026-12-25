@@ -94,7 +94,7 @@ function put(slot: Slot): Promise<void> {
 
 /** The branches' saves take at most this much, however much room the browser reports: it may have less. */
 export const MAX_SAVED_BYTES = 384 * 1024 * 1024;
-/** …and at most this share of the quota. Browsers free the space of deleted data late, so what is stored must stay well below it. */
+/** …and at most this share of the quota. Browsers may free the space of deleted data late (Chromium's private windows never do), so what is stored must stay well below it. */
 const QUOTA_SHARE = 0.4;
 
 async function savedBudget(): Promise<number> {

@@ -477,7 +477,7 @@ At the bottom of the **World** tab, **Deaths so far** breaks down causes of deat
 
 ![Resume prompt in the Create dialog after reopening the app](guide/23-resume.png)
 
-Autosave is per browser and is lost if you clear site data, so use **Save** for worlds you want to keep or share.
+Autosave is per browser and is lost if you clear site data. In a private window it is lost when the window closes, and in a long session it may run out of room for branches. So use **Save** for worlds you want to keep or share.
 
 ### Replay
 
