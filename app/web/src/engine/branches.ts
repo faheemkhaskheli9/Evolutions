@@ -2,7 +2,7 @@
 // branch on screen is a live simulation; the others are kept as saves of
 // where they were left (their head) plus their own checkpoints.
 
-import { CheckpointStore } from "./checkpoints";
+import { CheckpointStore, type CheckpointInfo } from "./checkpoints";
 import type { SimEvent, SpeciesInfo } from "./protocol";
 
 /** A branch as the UI sees it. */
@@ -24,6 +24,13 @@ export interface Branch extends Omit<BranchInfo, "active"> {
   head: Uint8Array | null;
 }
 
+/** All branches as they are autosaved; `B` stands for a save's bytes (or the key they are stored under). */
+export interface SavedBranches<B = Uint8Array> {
+  activeId: number;
+  nextId: number;
+  list: (Omit<BranchInfo, "active"> & { head: B | null; checkpoints: (CheckpointInfo & { bytes: B })[] })[];
+}
+
 /** At most this many branches are kept (each holds its own checkpoints). */
 export const MAX_BRANCHES = 8;
 
@@ -42,6 +49,21 @@ export class BranchSet {
     const main: Branch = { id: this.nextId++, name: "Main", parent: null, fromYear: year, year, store, head: null };
     this.list = [main];
     this.activeId = main.id;
+  }
+
+  /** The branches to save together with the live world, which is in `year`. The bytes are shared, not copied. */
+  saved(year: number): SavedBranches {
+    const list = this.list.map(({ store, ...b }) => ({ ...b, year: b.id === this.activeId ? year : b.year, checkpoints: store.entries() }));
+    return { activeId: this.activeId, nextId: this.nextId, list };
+  }
+
+  /** Takes over saved branches; the active one's world is loaded by the caller. */
+  restore(s: SavedBranches) {
+    this.list = s.list.map(({ checkpoints, ...b }) => ({ ...b, store: CheckpointStore.of(checkpoints) }));
+    this.nextId = s.nextId;
+    this.activeId = s.activeId;
+    // A branch whose world was not saved cannot be opened.
+    for (const b of this.list) if (!b.head) this.remove(b.id);
   }
 
   get size() {

@@ -32,7 +32,9 @@ pub const SAVE_MAGIC: &[u8; 4] = b"EVO1";
 /// older saves load without them.
 /// Version 6 (same outcomes in Individual and Population mode) adds Macro mode; saves and
 /// replay logs that use it cannot be opened by older engines.
-pub const MODEL_VERSION: u32 = 6;
+/// Version 7 (same save layout) limits the climate that brushes can paint, which changes
+/// worlds painted past those limits.
+pub const MODEL_VERSION: u32 = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {

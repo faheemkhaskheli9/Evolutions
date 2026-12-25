@@ -3,10 +3,10 @@
 // to the UI (System Design §5 and §7).
 
 import init, { Engine, ReplayRun, check_design, check_template, make_template } from "../wasm/evo_wasm.js";
-import { Autosaver, readAutosave, writeAutosave } from "./autosave";
+import { Autosaver, readAutosave, readAutosaveInfo, writeAutosave } from "./autosave";
 import { listTemplates, removeTemplate, storeTemplate } from "./userTemplates";
 import { CheckpointStore, compress, decompress, type CheckpointReason } from "./checkpoints";
-import { BranchSet, sharedSpecies } from "./branches";
+import { BranchSet, sharedSpecies, type SavedBranches } from "./branches";
 import { exportFiles, type CompareSide, type DesignReport, type FrameMsg, type FromWorker, type ModeChoice, type SimEvent, type SpeciesInfo, type StopCondition, type ToWorker } from "./protocol";
 import { smoothSpeed } from "../util";
 
@@ -40,7 +40,7 @@ const autosaver = new Autosaver(writeAutosave, () => {
   if (!engine) return null;
   const info = JSON.parse(engine.world_info());
   const year = engine.year();
-  return { info: { template: info.template, seed: info.seed, year, savedAt: Date.now() }, bytes: engine.save().buffer as ArrayBuffer };
+  return { info: { template: info.template, seed: info.seed, year, savedAt: Date.now() }, bytes: engine.save().buffer as ArrayBuffer, branches: branches.saved(year) };
 });
 
 /** Above this speed the engine uses Population mode in Auto (sim-seconds per second). */
@@ -98,16 +98,26 @@ function autosave() {
   autosaver.save();
 }
 
+/** Autosaves in a few seconds rather than now, so a switch of branch stays quick. */
+function autosaveSoon() {
+  autosaver.dirty = true;
+  lastAutosave = performance.now() - AUTOSAVE_MS + 5000;
+}
+
 function postCheckpoints() {
   post({ type: "checkpoints", list: checkpoints.infos(), bytes: checkpoints.total, budget: checkpoints.budget });
 }
 
-/** Keeps the current state as a checkpoint; it is compressed in the background. */
-function checkpoint(reason: CheckpointReason) {
+/**
+ * Keeps the current state as a checkpoint; it is compressed in the background. When it
+ * is taken for a `change` to the world, that is made here: if it fails, no checkpoint is kept.
+ */
+function checkpoint(reason: CheckpointReason, change?: () => void) {
   if (!engine) return;
   const year = engine.year();
   const events = JSON.parse(engine.status()).events as number;
   const bytes = engine.save();
+  change?.();
   const generation = cpGeneration;
   const store = checkpoints;
   lastCpYear = year;
@@ -117,6 +127,7 @@ function checkpoint(reason: CheckpointReason) {
     .then((packed) => {
       if (generation !== cpGeneration) return;
       store.add(year, events, reason, packed);
+      autosaver.dirty = true;
       if (store === checkpoints) postCheckpoints();
     })
     .catch(fail)
@@ -138,6 +149,16 @@ function resetCheckpoints() {
   checkpoint("start");
   postCheckpoints();
   postBranches();
+}
+
+/** Carries on with the branches and checkpoints autosaved with the live world. */
+function restoreBranches(saved: SavedBranches) {
+  cpGeneration++;
+  branches.restore(saved);
+  checkpoints = branches.active.store;
+  lastCpYear = branches.active.year;
+  lastCpReal = performance.now();
+  if (checkpoints.size === 0) checkpoint("start");
 }
 
 function postBranches() {
@@ -170,8 +191,7 @@ async function activate(id: number, message: string) {
   lastCpYear = b.year;
   lastCpReal = performance.now();
   sendCreated(false, false);
-  // Autosave a little later rather than now, so the switch itself stays quick.
-  lastAutosave = performance.now() - AUTOSAVE_MS + 5000;
+  autosaveSoon();
   postCheckpoints();
   postBranches();
   post({ type: "notice", message });
@@ -197,6 +217,7 @@ async function branchFrom(from: number | null) {
       branches.activeId = b.id;
       checkpoints = b.store;
       checkpoint("branch");
+      autosaveSoon();
       postCheckpoints();
       postBranches();
       post({ type: "notice", message: `Started "${b.name}" in year ${Math.floor(year).toLocaleString()}; "${parent.name}" is kept as it is.` });
@@ -327,8 +348,9 @@ function sendCreated(fresh = true, save = true) {
   }
   autosaver.dirty = true;
   sendFrame(true);
-  if (save) autosave();
+  // First, so that the new world is not saved with the branches of the one before.
   if (fresh) resetCheckpoints();
+  if (save) autosave();
 }
 
 function sendFrame(full = false) {
@@ -604,12 +626,15 @@ async function replay(script: string) {
   cancelJump = false;
   playing = false;
   const endYear = run.end_year();
+  const older = run.older_model();
+  const madeWith = older === undefined ? "" : `made with an older model version (${older})`;
+  const title = madeWith ? `Replaying a run ${madeWith}; it may turn out differently…` : "Replaying…";
   try {
     let done = false;
     while (!done && !cancelJump) {
       const t0 = performance.now();
       while (!done && performance.now() - t0 < 40) done = run.advance(1);
-      post({ type: "progress", done: run.year(), total: endYear, label: `Year ${Math.floor(run.year()).toLocaleString()}`, title: "Replaying…" });
+      post({ type: "progress", done: run.year(), total: endYear, label: `Year ${Math.floor(run.year()).toLocaleString()}`, title });
       await new Promise((r) => setTimeout(r, 0));
     }
     if (done) {
@@ -621,13 +646,13 @@ async function replay(script: string) {
         type: "notice",
         message: same
           ? `Replayed to year ${Math.floor(endYear).toLocaleString()}: identical to the original run.`
-          : `Replayed to year ${Math.floor(endYear).toLocaleString()}, but the world differs from the original run (made by another engine version, or the log was edited).`,
+          : `Replayed to year ${Math.floor(endYear).toLocaleString()}, but the world differs from the original run (${madeWith || "made by another engine version, or the log was edited"}).`,
       });
     } else {
       post({ type: "notice", message: "Replay stopped; the current world is unchanged." });
     }
   } catch (e) {
-    fail(e);
+    fail(madeWith ? `${e instanceof Error ? e.message : e} (this replay was ${madeWith})` : e);
   } finally {
     run?.free();
     jumping = false;
@@ -662,7 +687,12 @@ ctx.onmessage = (ev: MessageEvent<ToWorker>) => {
           .then((slot) => {
             if (!slot) throw new Error("There is no autosaved world.");
             replaceEngine(Engine.load(new Uint8Array(slot.bytes)));
-            sendCreated();
+            if (slot.branches) restoreBranches(slot.branches);
+            sendCreated(!slot.branches);
+            if (slot.branches) {
+              postCheckpoints();
+              postBranches();
+            }
           })
           .catch(fail)
           .finally(() => {
@@ -715,8 +745,7 @@ ctx.onmessage = (ev: MessageEvent<ToWorker>) => {
         break;
       case "apply":
         if (!engine) break;
-        checkpoint("intervention");
-        engine.apply(JSON.stringify(m.intervention));
+        checkpoint("intervention", () => engine!.apply(JSON.stringify(m.intervention)));
         autosaver.dirty = true;
         sendFrame(true);
         break;
@@ -819,9 +848,13 @@ ctx.onmessage = (ev: MessageEvent<ToWorker>) => {
       case "renameBranch":
         branches.rename(m.id, m.name);
         postBranches();
+        autosaveSoon();
         break;
       case "removeBranch":
-        if (branches.remove(m.id)) postBranches();
+        if (branches.remove(m.id)) {
+          postBranches();
+          autosaveSoon();
+        }
         break;
       case "compare":
         void compare(m.a, m.b).catch(fail);
@@ -868,8 +901,8 @@ async function keepTemplate(text: string, download = false) {
 }
 
 init().then(async () => {
-  const slot = await readAutosave().catch(() => undefined);
+  const autosaved = await readAutosaveInfo().catch(() => undefined);
   const templates = await listTemplates().catch(() => []);
-  post({ type: "ready", catalog: JSON.parse(Engine.catalog()), autosave: slot?.info ?? null, templates });
+  post({ type: "ready", catalog: JSON.parse(Engine.catalog()), autosave: autosaved ?? null, templates });
   loop();
 }, fail);

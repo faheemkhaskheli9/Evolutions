@@ -13,6 +13,9 @@ use crate::world::Stroke;
 
 /// Most edits that can be undone.
 pub const MAX_UNDO: usize = 30;
+/// Most memory the undo states may take together. Older ones are dropped first; the
+/// latest edit can always be undone.
+pub const MAX_UNDO_BYTES: usize = 128 * 1024 * 1024;
 
 struct Undo {
     /// The state before the stroke.
@@ -33,6 +36,25 @@ struct Redo {
 pub struct EditHistory {
     undo: Vec<Undo>,
     redo: Vec<Redo>,
+}
+
+impl EditHistory {
+    /// Drops the oldest undo states beyond `MAX_UNDO` or `max_bytes` in total.
+    fn trim(&mut self, max_bytes: usize) {
+        let mut total = 0;
+        let keep = self
+            .undo
+            .iter()
+            .rev()
+            .take(MAX_UNDO)
+            .enumerate()
+            .take_while(|(k, u)| {
+                total += u.bytes.len();
+                *k == 0 || total <= max_bytes
+            })
+            .count();
+        self.undo.drain(..self.undo.len() - keep);
+    }
 }
 
 impl Simulation {
@@ -74,9 +96,7 @@ impl Simulation {
             minutes,
             log_len,
         });
-        if h.undo.len() > MAX_UNDO {
-            h.undo.remove(0);
-        }
+        h.trim(MAX_UNDO_BYTES);
         h.redo.clear();
         Ok(())
     }
@@ -96,8 +116,15 @@ impl Simulation {
                 return Ok(false);
             }
         };
+        let before = match Simulation::load_bytes(&u.bytes) {
+            Ok(sim) => sim,
+            Err(e) => {
+                self.edit_history.undo.push(u);
+                return Err(e);
+            }
+        };
         let history = std::mem::take(&mut self.edit_history);
-        *self = Simulation::load_bytes(&u.bytes)?;
+        *self = before;
         self.edit_history = history;
         let (minutes, log_len) = self.at();
         self.edit_history.redo.push(Redo {
@@ -108,15 +135,20 @@ impl Simulation {
         Ok(true)
     }
 
-    /// Redoes the last undone edit. Returns false when there is nothing to redo.
+    /// Redoes the last undone edit. Returns false when there is nothing to redo. A redo
+    /// that fails stays in the history.
     pub fn redo_edit(&mut self) -> Result<bool, String> {
         self.prune_history();
         let Some(r) = self.edit_history.redo.pop() else {
             return Ok(false);
         };
         let redo = std::mem::take(&mut self.edit_history.redo);
-        self.edit_world(r.stroke)?;
+        let result = self.edit_world(r.stroke.clone());
         self.edit_history.redo = redo;
+        if let Err(e) = result {
+            self.edit_history.redo.push(r);
+            return Err(e);
+        }
         // The remaining redo entries were recorded before this edit; they still apply
         // after it, so they are moved to the new state.
         let (minutes, log_len) = self.at();
@@ -273,6 +305,55 @@ mod tests {
         sim.run_steps(1);
         assert_eq!(sim.edit_history_len(), (0, 0));
         assert!(!sim.undo_edit().unwrap());
+    }
+
+    #[test]
+    fn undo_memory_is_limited() {
+        let entry = |size: usize| Undo {
+            bytes: vec![0; size],
+            minutes: 0,
+            log_len: 0,
+        };
+        let sizes =
+            |h: &EditHistory| -> Vec<usize> { h.undo.iter().map(|u| u.bytes.len()).collect() };
+        let history = |s: &[usize]| EditHistory {
+            undo: s.iter().map(|&n| entry(n)).collect(),
+            redo: vec![],
+        };
+        let mut h = history(&[40, 30, 30, 40]);
+        h.trim(100);
+        assert_eq!(sizes(&h), [30, 30, 40]);
+        // The latest edit stays, however large.
+        let mut h = history(&[10, 500]);
+        h.trim(100);
+        assert_eq!(sizes(&h), [500]);
+        let mut h = history(&[1; MAX_UNDO + 5]);
+        h.trim(100);
+        assert_eq!(h.undo.len(), MAX_UNDO);
+    }
+
+    #[test]
+    fn a_failed_redo_keeps_the_history() {
+        let mut sim = blank();
+        for x in [10.0, 20.0] {
+            sim.edit_world(stroke(Brush::Raise, 3.0, vec![[x, 10.0]]))
+                .unwrap();
+        }
+        let done = sim.state_hash();
+        sim.undo_edit().unwrap();
+        sim.undo_edit().unwrap();
+        let radius = std::mem::replace(
+            &mut sim.edit_history.redo.last_mut().unwrap().stroke.radius,
+            -1.0,
+        );
+        let before = sim.state_hash();
+        assert!(sim.redo_edit().is_err());
+        assert_eq!(sim.edit_history_len(), (0, 2));
+        assert_eq!(sim.state_hash(), before);
+        sim.edit_history.redo.last_mut().unwrap().stroke.radius = radius;
+        assert!(sim.redo_edit().unwrap());
+        assert!(sim.redo_edit().unwrap());
+        assert_eq!(sim.state_hash(), done);
     }
 
     #[test]

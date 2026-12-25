@@ -14,7 +14,7 @@ if (shots) mkdirSync(shots, { recursive: true });
 // Playwright use its default browser.
 const executablePath = [
   process.env.CHROMIUM_PATH,
-  "/opt/pw-browsers/chromium_headless_shell-1194/chrome-linux/headless_shell",
+  "/opt/pw-browsers/chromium_headless_shell",
 ].find((p) => p && existsSync(p));
 const server = spawn(process.execPath, ["node_modules/vite/bin/vite.js", "preview", "--port", String(PORT), "--strictPort"], { stdio: "pipe" });
 process.on("exit", () => server.kill());
@@ -270,11 +270,26 @@ try {
     await page.getByText(/^Started "Branch 4" from year/).waitFor({ timeout: 20000 });
   });
   await step("autosave offers to resume after a reload", async () => {
-    await page.waitForTimeout(500);
+    const hash = () => page.evaluate(() => window.__evoHash());
+    // A new branch is autosaved a few seconds after it was made.
+    await page.waitForTimeout(7000);
+    const before = await hash();
     await page.reload();
     await page.getByText("Continue where you left off?").waitFor({ timeout: 20000 });
     await page.getByRole("button", { name: "Resume" }).click();
     await page.locator(".badge").waitFor({ timeout: 30000 });
+    if ((await hash()).hash !== before.hash) throw new Error("the resumed world differs");
+  });
+  await step("branches and checkpoints survive the reload", async () => {
+    const select = page.getByRole("combobox", { name: "Branch", exact: true });
+    const names = await select.locator("option").allTextContents();
+    if (names.length !== 4 || !/^Main/.test(names[0])) throw new Error(`branches: ${names}`);
+    const active = await select.inputValue();
+    await select.selectOption(await select.locator("option", { hasText: /^Main/ }).getAttribute("value"));
+    await page.getByText(/^Switched to "Main"/).waitFor({ timeout: 20000 });
+    await page.getByRole("button", { name: /^Checkpoint, year .* \(before a jump\)$/ }).first().waitFor();
+    await select.selectOption(active);
+    await page.getByText(/^Switched to "Branch 4"/).waitFor({ timeout: 20000 });
   });
   await step("export data files", async () => {
     await page.getByRole("tab", { name: "World" }).click();
@@ -453,6 +468,19 @@ try {
     await page.getByRole("button", { name: "Create world" }).click();
     await page.getByRole("heading", { name: "Create a world" }).waitFor({ state: "detached", timeout: 30000 });
     await page.locator(".badge", { hasText: "Population" }).waitFor({ timeout: 10000 });
+  });
+  await step("Space presses the focused button, or else plays", async () => {
+    const paused = () => page.getByRole("button", { name: "Play", exact: true });
+    await page.getByRole("tab", { name: "Chronicle" }).focus();
+    await page.keyboard.press("Space");
+    if ((await page.getByRole("tab", { name: "Chronicle" }).getAttribute("aria-selected")) !== "true") throw new Error("the tab was not pressed");
+    await page.waitForTimeout(300);
+    if (!(await paused().count())) throw new Error("Space on a tab started the world");
+    await page.evaluate(() => document.activeElement?.blur?.());
+    await page.keyboard.press("Space");
+    await page.getByRole("button", { name: "Pause", exact: true }).waitFor({ timeout: 5000 });
+    await page.keyboard.press("Space");
+    await paused().waitFor({ timeout: 5000 });
   });
   await step("keys pressed in a dialog do not reach the world behind it", async () => {
     await page.getByRole("tab", { name: "World" }).click();
