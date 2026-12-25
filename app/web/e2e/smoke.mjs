@@ -282,8 +282,9 @@ try {
   });
   await step("branches and checkpoints survive the reload", async () => {
     const select = page.getByRole("combobox", { name: "Branch", exact: true });
+    // Without a list there is only one branch.
     const names = await select.locator("option").allTextContents();
-    if (names.length !== 4 || !/^Main/.test(names[0])) throw new Error(`branches: ${names}`);
+    if (names.length !== 4 || !/^Main/.test(names[0])) throw new Error(`${names.length || 1} of 4 branches came back: ${names}`);
     const active = await select.inputValue();
     await select.selectOption(await select.locator("option", { hasText: /^Main/ }).getAttribute("value"));
     await page.getByText(/^Switched to "Main"/).waitFor({ timeout: 20000 });
